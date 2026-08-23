@@ -161,7 +161,7 @@ wc_layout_top('Panel', 'home');
     <form method="post" class="row" style="margin-top:10px">
       <input type="hidden" name="act" value="override">
       <select name="event">
-        <option value="default">🎵 Domyślna playlista</option>
+        <?php if (!in_array('default', array_column($data['events'], 'id'), true)): ?><option value="default">🎵 Domyślna playlista</option><?php endif; ?>
         <?php foreach ($data['events'] as $e): ?><option value="<?= h($e['id']) ?>"><?= h($e['icon'] . ' ' . $e['name']) ?></option><?php endforeach; ?>
       </select>
       <span>na</span><input type="number" name="hours" value="3" min="0.25" max="168" step="0.25" style="width:80px"><span>h</span>

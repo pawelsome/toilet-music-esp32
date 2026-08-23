@@ -29,7 +29,11 @@
       "dir": "events/boze-narodzenie",
       "notes": "Wigilia + dwa dni świąt.",
       "rules": [
-        { "type": "yearly", "from": "12-24", "to": "12-26" }
+        {
+          "type": "yearly",
+          "from": "12-24",
+          "to": "12-26"
+        }
       ]
     },
     {
@@ -45,7 +49,11 @@
       "dir": "events/sylwester",
       "notes": "",
       "rules": [
-        { "type": "yearly", "from": "12-31", "to": "01-01" }
+        {
+          "type": "yearly",
+          "from": "12-31",
+          "to": "01-01"
+        }
       ]
     },
     {
@@ -61,7 +69,11 @@
       "dir": "events/wielkanoc",
       "notes": "Wielka Sobota – Poniedziałek Wielkanocny (liczone automatycznie).",
       "rules": [
-        { "type": "easter", "offset_from": -1, "offset_to": 1 }
+        {
+          "type": "easter",
+          "offset_from": -1,
+          "offset_to": 1
+        }
       ]
     },
     {
@@ -77,7 +89,11 @@
       "dir": "events/halloween",
       "notes": "",
       "rules": [
-        { "type": "yearly", "from": "10-31", "to": "10-31" }
+        {
+          "type": "yearly",
+          "from": "10-31",
+          "to": "10-31"
+        }
       ]
     },
     {
@@ -93,7 +109,11 @@
       "dir": "events/walentynki",
       "notes": "",
       "rules": [
-        { "type": "yearly", "from": "02-14", "to": "02-14" }
+        {
+          "type": "yearly",
+          "from": "02-14",
+          "to": "02-14"
+        }
       ]
     },
     {
@@ -109,7 +129,11 @@
       "dir": "events/mikolajki",
       "notes": "",
       "rules": [
-        { "type": "yearly", "from": "12-06", "to": "12-06" }
+        {
+          "type": "yearly",
+          "from": "12-06",
+          "to": "12-06"
+        }
       ]
     },
     {
@@ -125,7 +149,11 @@
       "dir": "events/burning-man",
       "notes": "2026: 30 sie – 7 wrz. Co roku zaktualizuj zakres (tydzień do Labor Day).",
       "rules": [
-        { "type": "range", "from": "2026-08-30", "to": "2026-09-07" }
+        {
+          "type": "range",
+          "from": "2026-08-30",
+          "to": "2026-09-07"
+        }
       ]
     },
     {
@@ -141,8 +169,16 @@
       "dir": "events/tomorrowland",
       "notes": "Zwykle dwa ostatnie weekendy lipca — sprawdź daty na kolejny rok.",
       "rules": [
-        { "type": "range", "from": "2026-07-17", "to": "2026-07-19" },
-        { "type": "range", "from": "2026-07-24", "to": "2026-07-26" }
+        {
+          "type": "range",
+          "from": "2026-07-17",
+          "to": "2026-07-19"
+        },
+        {
+          "type": "range",
+          "from": "2026-07-24",
+          "to": "2026-07-26"
+        }
       ]
     },
     {
@@ -158,7 +194,11 @@
       "dir": "events/mundial",
       "notes": "MŚ 2026: 11 cze – 19 lip 2026. Następne: 2030 — dopisz zakres.",
       "rules": [
-        { "type": "range", "from": "2026-06-11", "to": "2026-07-19" }
+        {
+          "type": "range",
+          "from": "2026-06-11",
+          "to": "2026-07-19"
+        }
       ]
     },
     {
@@ -188,7 +228,18 @@
       "dir": "events/dinner",
       "notes": "Soft dinner playlist. Enable it when you add relaxed background tracks.",
       "rules": [
-        { "type": "weekday", "days": [1, 2, 3, 4, 5, 6, 7] }
+        {
+          "type": "weekday",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ]
+        }
       ]
     },
     {
@@ -204,7 +255,18 @@
       "dir": "events/spa",
       "notes": "Quiet evening/night mode. Useful with lower gain schedule.",
       "rules": [
-        { "type": "weekday", "days": [1, 2, 3, 4, 5, 6, 7] }
+        {
+          "type": "weekday",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ]
+        }
       ]
     },
     {
@@ -220,8 +282,28 @@
       "dir": "events/weekend",
       "notes": "Przykład reguły 'dni tygodnia' — włącz, gdy wrzucisz utwory.",
       "rules": [
-        { "type": "weekday", "days": [6, 7] }
+        {
+          "type": "weekday",
+          "days": [
+            6,
+            7
+          ]
+        }
       ]
+    },
+    {
+      "id": "default",
+      "name": "Default",
+      "icon": "🎵",
+      "enabled": true,
+      "priority": 0,
+      "mode": "only",
+      "mix_ratio": 0.6,
+      "time_from": "",
+      "time_to": "",
+      "dir": "songs",
+      "notes": "Pula domyślna jako zwykła playlista — gra, gdy nic innego nie jest aktywne. Katalog = songs/. Nie usuwaj (awaryjnie i tak zagra songs/).",
+      "rules": []
     }
   ]
 }

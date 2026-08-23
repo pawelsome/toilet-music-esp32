@@ -410,6 +410,13 @@ function wc_build_playlist(array $data, DateTimeImmutable $now, ?string $forceEv
     foreach ($data['events'] as $ev) {
         $byId[$ev['id']] = $ev;
     }
+    $defaultEvent = $byId['default'] ?? null;
+    if ($defaultEvent && !empty($defaultEvent['dir'])) {
+        // pula domyślna = katalog wydarzenia 'default' (widoczna playlista zamiast zaszytej w tle)
+        $defaultDir = $defaultEvent['dir'];
+        $default = wc_list_tracks($defaultDir);
+        $defaultUrls = array_map(fn($f) => wc_track_url($defaultDir, $f), $default);
+    }
 
     $source = 'default';
     $chosen = null;       // główne wydarzenie
@@ -429,8 +436,8 @@ function wc_build_playlist(array $data, DateTimeImmutable $now, ?string $forceEv
 
     if ($force !== null) {
         if ($force === 'default' || $force === '') {
-            $chosen = null;
-            $mixEvents = [];
+            $chosen = $defaultEvent;
+            $mixEvents = $chosen ? [$chosen] : [];
         } elseif (isset($byId[$force])) {
             $chosen = $byId[$force];
             $mixEvents = [$chosen];
@@ -439,6 +446,9 @@ function wc_build_playlist(array $data, DateTimeImmutable $now, ?string $forceEv
         $source = 'event';
         $chosen = $active[0];
         $mixEvents = $active;
+    } elseif ($defaultEvent !== null && $defaultEvent['enabled']) {
+        $chosen = $defaultEvent;
+        $mixEvents = [$chosen];
     }
 
     $tracks = [];
