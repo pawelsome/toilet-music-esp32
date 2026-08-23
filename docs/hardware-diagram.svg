@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620" role="img" aria-labelledby="title desc">
+  <title id="title">WC Music ESP32 hardware and data-flow diagram</title>
+  <desc id="desc">A light switch powers an ESP32. The ESP32 uses Wi-Fi to fetch a dynamic playlist from a NAS, streams MP3 files, outputs I2S audio to an amplifier and speaker, and can report visits to Home Assistant.</desc>
+  <defs>
+    <linearGradient id="panel" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#18202a"/>
+      <stop offset="1" stop-color="#11161d"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" x2="1">
+      <stop offset="0" stop-color="#3fb7d8"/>
+      <stop offset="1" stop-color="#71c98f"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#58c7d8"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#71c98f"/>
+    </marker>
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#000000" flood-opacity="0.32"/>
+    </filter>
+    <style>
+      .bg{fill:#0d1015}
+      .card{fill:url(#panel);stroke:#2c3642;stroke-width:2;filter:url(#softShadow)}
+      .chip{fill:#101820;stroke:#34404d;stroke-width:1.5}
+      .title{fill:#f1f5f4;font:700 24px Arial,Helvetica,sans-serif}
+      .label{fill:#d8e1df;font:700 17px Arial,Helvetica,sans-serif}
+      .body{fill:#98a7a5;font:14px Arial,Helvetica,sans-serif}
+      .tiny{fill:#8b9998;font:12px Arial,Helvetica,sans-serif}
+      .wire{fill:none;stroke:#58c7d8;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow)}
+      .wire2{fill:none;stroke:#71c98f;stroke-width:4;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrowGreen)}
+      .dash{fill:none;stroke:#8a98a7;stroke-width:3;stroke-dasharray:8 8;stroke-linecap:round;marker-end:url(#arrow)}
+      .pin{fill:#202b35;stroke:#58c7d8;stroke-width:1.5}
+      .glow{fill:url(#accent)}
+    </style>
+  </defs>
+
+  <rect class="bg" width="1200" height="620" rx="0"/>
+  <rect x="30" y="28" width="1140" height="564" rx="26" fill="#111720" stroke="#222b35"/>
+  <text x="70" y="78" class="title">WC Music ESP32: hardware + playlist flow</text>
+  <text x="70" y="104" class="body">Light-triggered power, dynamic event playlists, I2S audio output and optional Home Assistant telemetry.</text>
+
+  <g transform="translate(70 155)">
+    <rect class="card" x="0" y="0" width="180" height="170" rx="14"/>
+    <rect x="48" y="32" width="84" height="106" rx="16" fill="#121922" stroke="#4b5967" stroke-width="3"/>
+    <circle cx="90" cy="86" r="28" fill="#263240" stroke="#f0c65a" stroke-width="4"/>
+    <path d="M90 58v56" stroke="#f0c65a" stroke-width="5" stroke-linecap="round"/>
+    <text x="90" y="206" text-anchor="middle" class="label">WC light switch</text>
+    <text x="90" y="228" text-anchor="middle" class="body">turns system on/off</text>
+  </g>
+
+  <g transform="translate(345 130)">
+    <rect class="card" x="0" y="0" width="240" height="220" rx="14"/>
+    <rect x="54" y="42" width="132" height="122" rx="12" fill="#16222d" stroke="#58c7d8" stroke-width="3"/>
+    <rect x="74" y="62" width="92" height="68" rx="8" fill="#233142" stroke="#7fa8bb"/>
+    <circle cx="84" cy="148" r="7" class="pin"/>
+    <circle cx="110" cy="148" r="7" class="pin"/>
+    <circle cx="136" cy="148" r="7" class="pin"/>
+    <circle cx="162" cy="148" r="7" class="pin"/>
+    <path d="M104 88h32M120 72v32" stroke="#71c98f" stroke-width="5" stroke-linecap="round"/>
+    <text x="120" y="193" text-anchor="middle" class="label">ESP32</text>
+    <text x="120" y="214" text-anchor="middle" class="body">Wi-Fi + HTTP MP3 streaming</text>
+  </g>
+
+  <g transform="translate(675 150)">
+    <rect class="card" x="0" y="0" width="210" height="180" rx="14"/>
+    <rect x="48" y="46" width="114" height="72" rx="10" fill="#1a2430" stroke="#71c98f" stroke-width="3"/>
+    <circle cx="68" cy="82" r="7" class="pin"/>
+    <circle cx="96" cy="82" r="7" class="pin"/>
+    <circle cx="124" cy="82" r="7" class="pin"/>
+    <circle cx="152" cy="82" r="7" class="pin"/>
+    <text x="105" y="148" text-anchor="middle" class="label">I2S amplifier</text>
+    <text x="105" y="169" text-anchor="middle" class="body">MAX98357A or similar</text>
+  </g>
+
+  <g transform="translate(965 160)">
+    <rect class="card" x="0" y="0" width="145" height="160" rx="14"/>
+    <path d="M38 58h28l38-26v96l-38-26H38z" fill="#202a35" stroke="#f0c65a" stroke-width="3"/>
+    <path d="M103 61c14 16 14 38 0 54M116 48c25 28 25 64 0 92" fill="none" stroke="#f0c65a" stroke-width="4" stroke-linecap="round"/>
+    <text x="72" y="194" text-anchor="middle" class="label">Speaker</text>
+  </g>
+
+  <g transform="translate(345 430)">
+    <rect class="card" x="0" y="0" width="260" height="105" rx="14"/>
+    <rect x="26" y="30" width="54" height="48" rx="6" fill="#1b2630" stroke="#58c7d8" stroke-width="2"/>
+    <rect x="92" y="30" width="54" height="48" rx="6" fill="#1b2630" stroke="#58c7d8" stroke-width="2"/>
+    <rect x="158" y="30" width="54" height="48" rx="6" fill="#1b2630" stroke="#58c7d8" stroke-width="2"/>
+    <text x="130" y="23" text-anchor="middle" class="label">NAS / Apache + PHP</text>
+    <text x="130" y="95" text-anchor="middle" class="body">playlist.php, events.json, MP3 folders</text>
+  </g>
+
+  <g transform="translate(720 430)">
+    <rect class="card" x="0" y="0" width="245" height="105" rx="14"/>
+    <path d="M54 72V45l68-25 68 25v27" fill="none" stroke="#71c98f" stroke-width="4" stroke-linejoin="round"/>
+    <rect x="76" y="58" width="92" height="28" rx="5" fill="#1b2630" stroke="#71c98f" stroke-width="2"/>
+    <text x="122" y="23" text-anchor="middle" class="label">Home Assistant</text>
+    <text x="122" y="98" text-anchor="middle" class="body">visits, sensors, overrides</text>
+  </g>
+
+  <path class="wire2" d="M250 240 C285 240 300 240 345 240"/>
+  <text x="298" y="224" text-anchor="middle" class="tiny">5 V power</text>
+
+  <path class="wire2" d="M585 240 C625 240 635 240 675 240"/>
+  <text x="630" y="224" text-anchor="middle" class="tiny">I2S: BCLK 26, LRC 25, DIN 22</text>
+
+  <path class="wire2" d="M885 240 C920 240 930 240 965 240"/>
+  <text x="925" y="224" text-anchor="middle" class="tiny">audio</text>
+
+  <path class="wire" d="M466 350 C466 382 466 398 466 430"/>
+  <text x="486" y="392" class="tiny">GET wc-playlist.txt</text>
+
+  <path class="wire" d="M605 482 C648 482 672 482 720 482"/>
+  <text x="662" y="466" text-anchor="middle" class="tiny">webhook + JSON API</text>
+
+  <path class="dash" d="M575 442 C660 360 690 325 730 290"/>
+  <text x="665" y="370" class="tiny">MP3 URLs</text>
+
+  <g transform="translate(70 410)">
+    <rect class="chip" x="0" y="0" width="205" height="110" rx="12"/>
+    <circle cx="30" cy="32" r="9" class="glow"/>
+    <text x="50" y="37" class="label">Playlist logic</text>
+    <text x="22" y="67" class="body">calendar priority</text>
+    <text x="22" y="88" class="body">only / mix modes</text>
+    <text x="22" y="109" class="body">temporary overrides</text>
+  </g>
+</svg>

@@ -1,0 +1,36 @@
+{
+  "name": "WC Music",
+  "short_name": "WC Music",
+  "description": "Local control panel for ESP32 event-aware toilet music.",
+  "start_url": "./index.php",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0c0f12",
+  "theme_color": "#0c0f12",
+  "orientation": "portrait",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Teraz gra",
+      "short_name": "Teraz",
+      "url": "./now.php"
+    },
+    {
+      "name": "Nowe wydarzenie",
+      "short_name": "Wydarzenie",
+      "url": "./event.php"
+    },
+    {
+      "name": "Status API",
+      "short_name": "Status",
+      "url": "./api.php?action=status"
+    }
+  ]
+}

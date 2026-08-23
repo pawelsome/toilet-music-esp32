@@ -6,5 +6,10 @@
   "timezone": "Europe/Warsaw",
   "ha_webhook_url": "http://IP_HOME_ASSISTANTA:8123/api/webhook/TWOJ_WEBHOOK_ID",
   "log_fetches": true,
-  "visit_gap_min": 3
+  "visit_gap_min": 3,
+  "gain_schedule_enabled": false,
+  "gain_schedule": [
+    { "from": "07:00", "gain": 1.0 },
+    { "from": "22:00", "gain": 0.3 }
+  ]
 }

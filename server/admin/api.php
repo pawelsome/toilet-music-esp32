@@ -6,8 +6,10 @@
  *   GET  api.php?action=events                      -> lista wydarzeń
  *   GET  api.php?action=log&n=20                    -> ostatnie pobrania
  *   GET/POST api.php?action=override&event=<id|default>&hours=3   -> wymuś playlistę
+ *   GET/POST api.php?action=quick_preset&preset=party             -> szybki preset
  *   GET/POST api.php?action=override&clear=1        -> wyłącz wymuszenie
  *   GET/POST api.php?action=gain&value=0.3          -> głośność ESP
+ *   GET/POST api.php?action=gain_schedule&enabled=1 -> harmonogram gain (JSON body: schedule)
  *   GET/POST api.php?action=toggle&event=<id>&enabled=0|1
  */
 declare(strict_types=1);
@@ -65,23 +67,39 @@ try {
             }
             $ev = (string)($in['event'] ?? '');
             $hours = max(0.25, min(168, (float)($in['hours'] ?? 3)));
-            $name = 'Domyślna playlista';
-            if ($ev !== 'default') {
-                $found = array_values(array_filter($data['events'], fn($e) => $e['id'] === $ev));
-                if (!$found) {
-                    out(['ok' => false, 'error' => "unknown event '$ev'"], 404);
-                }
-                $name = $found[0]['icon'] . ' ' . $found[0]['name'];
-            }
-            $data['override'] = ['event_id' => $ev, 'name' => $name, 'until' => $now->modify('+' . (int)round($hours * 60) . ' minutes')->format(DATE_ATOM), 'set_at' => $now->format(DATE_ATOM), 'by' => 'api'];
-            wc_events_save($data);
-            out(['ok' => true, 'override' => $data['override']]);
+            $override = wc_override_set($data, $ev, $hours, $now, 'api');
+            out(['ok' => true, 'override' => $override]);
+
+        case 'quick_preset':
+            $data = wc_events_load();
+            $applied = wc_quick_preset_apply($data, (string)($in['preset'] ?? ''), $now);
+            out(['ok' => true] + $applied);
 
         case 'gain':
             if (isset($in['value'])) {
                 wc_gain_set((float)$in['value']);
             }
-            out(['ok' => true, 'gain' => wc_gain_get()]);
+            out([
+                'ok' => true,
+                'gain' => wc_gain_effective($now),
+                'base_gain' => wc_gain_get(),
+                'schedule_enabled' => (bool)wc_settings()['gain_schedule_enabled'],
+                'schedule' => wc_gain_schedule_get(),
+            ]);
+
+        case 'gain_schedule':
+            if (isset($in['enabled']) || isset($in['schedule'])) {
+                $enabled = isset($in['enabled']) ? (bool)(int)$in['enabled'] : (bool)wc_settings()['gain_schedule_enabled'];
+                $schedule = isset($in['schedule']) && is_array($in['schedule']) ? $in['schedule'] : wc_gain_schedule_get();
+                wc_gain_schedule_set($enabled, $schedule);
+            }
+            out([
+                'ok' => true,
+                'gain' => wc_gain_effective($now),
+                'base_gain' => wc_gain_get(),
+                'schedule_enabled' => (bool)wc_settings()['gain_schedule_enabled'],
+                'schedule' => wc_gain_schedule_get(),
+            ]);
 
         case 'toggle':
             $data = wc_events_load();
@@ -102,7 +120,7 @@ try {
             out(['ok' => true, 'event' => $id, 'enabled' => $found]);
 
         default:
-            out(['ok' => false, 'error' => 'unknown action', 'actions' => ['status', 'preview', 'events', 'log', 'override', 'gain', 'toggle']], 400);
+            out(['ok' => false, 'error' => 'unknown action', 'actions' => ['status', 'preview', 'events', 'log', 'override', 'quick_preset', 'gain', 'gain_schedule', 'toggle']], 400);
     }
 } catch (Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()], 500);

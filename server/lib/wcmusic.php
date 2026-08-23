@@ -29,14 +29,18 @@ function wc_default_settings(): array
         'ha_webhook_url' => '',           // np. http://192.168.1.102:8123/api/webhook/wc-music-visit
         'log_fetches'    => true,
         'visit_gap_min'  => 3,            // dwa pobrania w ciągu X min = jedna wizyta
+        'gain_schedule_enabled' => false,
+        'gain_schedule' => [
+            ['from' => '07:00', 'gain' => 1.0],
+            ['from' => '22:00', 'gain' => 0.3],
+        ],
     ];
 }
 
 function wc_settings(): array
 {
-    static $cache = null;
-    if ($cache !== null) {
-        return $cache;
+    if (isset($GLOBALS['wc_settings_cache']) && is_array($GLOBALS['wc_settings_cache'])) {
+        return $GLOBALS['wc_settings_cache'];
     }
     $file = wc_root() . '/config/settings.json';
     $data = wc_default_settings();
@@ -50,12 +54,13 @@ function wc_settings(): array
         $data['base_url'] .= '/';
     }
     date_default_timezone_set($data['timezone'] ?: 'Europe/Warsaw');
-    return $cache = $data;
+    return $GLOBALS['wc_settings_cache'] = $data;
 }
 
 function wc_settings_save(array $settings): void
 {
     wc_write_json(wc_root() . '/config/settings.json', $settings);
+    $GLOBALS['wc_settings_cache'] = $settings;
 }
 
 function wc_now(): DateTimeImmutable
@@ -521,6 +526,124 @@ function wc_gain_set(float $g): void
     file_put_contents($f, 'gain=' . rtrim(rtrim(number_format($g, 2, '.', ''), '0'), '.') . "\n", LOCK_EX);
 }
 
+function wc_gain_schedule_normalize(mixed $rows): array
+{
+    $out = [];
+    foreach ((array)$rows as $row) {
+        if (!is_array($row)) {
+            continue;
+        }
+        $from = (string)($row['from'] ?? '');
+        if (!wc_valid_hm($from)) {
+            continue;
+        }
+        $out[] = ['from' => $from, 'gain' => max(0.0, min(1.0, (float)($row['gain'] ?? 0.25)))];
+    }
+    usort($out, fn($a, $b) => strcmp($a['from'], $b['from']));
+    return $out;
+}
+
+function wc_gain_schedule_get(): array
+{
+    $s = wc_settings();
+    return wc_gain_schedule_normalize($s['gain_schedule'] ?? []);
+}
+
+function wc_gain_schedule_set(bool $enabled, array $rows): void
+{
+    $s = wc_settings();
+    $s['gain_schedule_enabled'] = $enabled;
+    $s['gain_schedule'] = wc_gain_schedule_normalize($rows);
+    wc_settings_save($s);
+}
+
+function wc_gain_effective(?DateTimeImmutable $at = null): float
+{
+    $s = wc_settings();
+    $base = wc_gain_get();
+    if (empty($s['gain_schedule_enabled'])) {
+        return $base;
+    }
+    $rows = wc_gain_schedule_get();
+    if (!$rows) {
+        return $base;
+    }
+    $hm = ($at ?? wc_now())->format('H:i');
+    $chosen = $rows[count($rows) - 1];
+    foreach ($rows as $row) {
+        if ($row['from'] <= $hm) {
+            $chosen = $row;
+        }
+    }
+    return (float)$chosen['gain'];
+}
+
+function wc_gain_format(float $g): string
+{
+    return rtrim(rtrim(number_format(max(0.0, min(1.0, $g)), 2, '.', ''), '0'), '.');
+}
+
+function wc_override_set(array &$data, string $eventId, float $hours, DateTimeImmutable $now, string $by = 'panel'): array
+{
+    $eventId = $eventId === '' ? 'default' : $eventId;
+    $hours = max(0.25, min(168, $hours));
+    $name = 'Domyślna playlista';
+    if ($eventId !== 'default') {
+        $found = array_values(array_filter($data['events'], fn($e) => $e['id'] === $eventId));
+        if (!$found) {
+            throw new RuntimeException('Nie ma takiego wydarzenia');
+        }
+        $name = $found[0]['icon'] . ' ' . $found[0]['name'];
+    }
+    $data['override'] = [
+        'event_id' => $eventId,
+        'name' => $name,
+        'until' => $now->modify('+' . (int)round($hours * 60) . ' minutes')->format(DATE_ATOM),
+        'set_at' => $now->format(DATE_ATOM),
+        'by' => $by,
+    ];
+    wc_events_save($data);
+    return $data['override'];
+}
+
+function wc_quick_presets(array $events): array
+{
+    $byId = [];
+    foreach ($events as $event) {
+        $byId[$event['id']] = true;
+    }
+    $defs = [
+        ['id' => 'dinner', 'label' => 'Dinner', 'event_ids' => ['kolacja', 'dinner', 'spa', 'relax'], 'hours' => 2.0, 'gain' => 0.35],
+        ['id' => 'party', 'label' => 'Party', 'event_ids' => ['weekend', 'tomorrowland', 'sylwester'], 'hours' => 6.0, 'gain' => 0.85],
+        ['id' => 'quiet', 'label' => 'Quiet night', 'event_ids' => ['spa', 'relax', 'default'], 'hours' => 8.0, 'gain' => 0.25],
+        ['id' => 'festival', 'label' => 'Festival', 'event_ids' => ['tomorrowland', 'burning-man', 'weekend'], 'hours' => 4.0, 'gain' => 0.75],
+    ];
+    foreach ($defs as &$def) {
+        $def['event_id'] = 'default';
+        foreach ($def['event_ids'] as $candidate) {
+            if ($candidate === 'default' || isset($byId[$candidate])) {
+                $def['event_id'] = $candidate;
+                break;
+            }
+        }
+    }
+    unset($def);
+    return $defs;
+}
+
+function wc_quick_preset_apply(array &$data, string $presetId, DateTimeImmutable $now): array
+{
+    foreach (wc_quick_presets($data['events']) as $preset) {
+        if ($preset['id'] !== $presetId) {
+            continue;
+        }
+        wc_gain_set((float)$preset['gain']);
+        $override = wc_override_set($data, (string)$preset['event_id'], (float)$preset['hours'], $now, 'preset:' . $presetId);
+        return ['preset' => $preset, 'override' => $override];
+    }
+    throw new RuntimeException('Nie ma takiego presetu');
+}
+
 /* ---------------------------------------------------------------------- log */
 
 function wc_log_file(): string
@@ -660,7 +783,10 @@ function wc_status(): array
         'event_tracks'   => $res['event_tracks'],
         'default_tracks' => $res['default_tracks'],
         'override'       => $ov ? ['event_id' => $ov['event_id'], 'until' => $ov['until'], 'name' => $ov['name'] ?? ''] : null,
-        'gain'           => wc_gain_get(),
+        'gain'           => wc_gain_effective($now),
+        'base_gain'      => wc_gain_get(),
+        'gain_schedule_enabled' => (bool)wc_settings()['gain_schedule_enabled'],
+        'gain_schedule'  => wc_gain_schedule_get(),
         'visits_today'   => $visits['today'],
         'visits_week'    => $visits['week'],
         'last_fetch'     => $visits['last'],

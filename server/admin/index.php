@@ -13,17 +13,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             case 'override':
                 $ev = (string)($_POST['event'] ?? '');
                 $hours = max(0.25, min(168, (float)($_POST['hours'] ?? 3)));
-                $name = 'Domyślna playlista';
-                if ($ev !== 'default') {
-                    $found = array_values(array_filter($data['events'], fn($e) => $e['id'] === $ev));
-                    if (!$found) {
-                        throw new RuntimeException('Nie ma takiego wydarzenia');
-                    }
-                    $name = $found[0]['icon'] . ' ' . $found[0]['name'];
-                }
-                $data['override'] = ['event_id' => $ev, 'name' => $name, 'until' => $now->modify('+' . (int)round($hours * 60) . ' minutes')->format(DATE_ATOM), 'set_at' => $now->format(DATE_ATOM)];
-                wc_events_save($data);
-                flash('ok', "Wymuszono: $name na " . rtrim(rtrim(number_format($hours, 2, '.', ''), '0'), '.') . " h");
+                $override = wc_override_set($data, $ev, $hours, $now);
+                flash('ok', "Wymuszono: " . ($override['name'] ?? $ev) . ' na ' . rtrim(rtrim(number_format($hours, 2, '.', ''), '0'), '.') . ' h');
+                break;
+            case 'quick_preset':
+                $applied = wc_quick_preset_apply($data, (string)($_POST['preset'] ?? ''), $now);
+                flash('ok', 'Preset: ' . $applied['preset']['label'] . ' · ' . ($applied['override']['name'] ?? 'playlista') . ' · gain ' . (int)round($applied['preset']['gain'] * 100) . '%.');
                 break;
             case 'override_clear':
                 $data['override'] = null;
@@ -32,7 +27,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 break;
             case 'gain':
                 wc_gain_set((float)($_POST['gain'] ?? 0.25));
-                flash('ok', 'Głośność (gain) zapisana: ' . wc_gain_get() . ' — ESP użyje przy następnym starcie.');
+                flash('ok', 'Bazowa głośność (gain) zapisana: ' . wc_gain_format(wc_gain_get()) . ' — ESP użyje jej, gdy harmonogram jest wyłączony.');
+                break;
+            case 'gain_schedule':
+                $rows = [];
+                $from = (array)($_POST['gain_from'] ?? []);
+                $values = (array)($_POST['gain_value'] ?? []);
+                foreach ($from as $i => $hm) {
+                    $rows[] = ['from' => (string)$hm, 'gain' => ((float)($values[$i] ?? 25)) / 100];
+                }
+                wc_gain_schedule_set(!empty($_POST['enabled']), $rows);
+                flash('ok', !empty($_POST['enabled']) ? 'Harmonogram głośności włączony.' : 'Harmonogram głośności wyłączony — działa bazowy gain.');
                 break;
             case 'toggle':
                 $id = (string)($_POST['id'] ?? '');
@@ -104,8 +109,15 @@ $visits = wc_visits($now);
 $upcoming = wc_upcoming($data['events'], $now, 90);
 $log = wc_log_tail(12);
 $gain = wc_gain_get();
+$effectiveGain = wc_gain_effective($now);
 $settings = wc_settings();
+$gainSchedule = wc_gain_schedule_get();
+if (!$gainSchedule) {
+    $gainSchedule = [['from' => '07:00', 'gain' => 1.0], ['from' => '22:00', 'gain' => 0.3]];
+}
+$gainScheduleEnabled = !empty($settings['gain_schedule_enabled']);
 $defaultCount = count(wc_list_tracks($settings['default_dir']));
+$quickPresets = wc_quick_presets($data['events']);
 
 wc_layout_top('Panel', 'home');
 ?>
@@ -156,14 +168,48 @@ wc_layout_top('Panel', 'home');
       <button class="primary">Wymuś</button>
     </form>
     <p class="small muted">Przydatne na imprezę: wymuś dowolną playlistę na kilka godzin niezależnie od daty. To samo może zrobić Home Assistant przez <code>api.php?action=override</code>.</p>
+    <h2 style="margin-top:16px">Szybkie tryby</h2>
+    <div class="preset-grid">
+      <?php foreach ($quickPresets as $preset): ?>
+        <form method="post">
+          <input type="hidden" name="act" value="quick_preset">
+          <input type="hidden" name="preset" value="<?= h($preset['id']) ?>">
+          <button class="preset-button" type="submit">
+            <b><?= h($preset['label']) ?></b>
+            <span><?= h($preset['event_id']) ?> · <?= (int)round($preset['hours']) ?>h · <?= (int)round($preset['gain'] * 100) ?>%</span>
+          </button>
+        </form>
+      <?php endforeach; ?>
+    </div>
 
-    <h2 style="margin-top:16px">Głośność ESP (gain)</h2>
+    <h2 style="margin-top:16px">Głośność ESP</h2>
+    <div class="metric" style="margin-bottom:10px">
+      <div><div class="big"><?= (int)round($effectiveGain * 100) ?>%</div><div class="muted small">teraz dla ESP</div></div>
+      <div><div class="big"><?= (int)round($gain * 100) ?>%</div><div class="muted small">bazowo</div></div>
+    </div>
     <form method="post" class="row">
       <input type="hidden" name="act" value="gain">
-      <input type="range" name="gain" min="0" max="1" step="0.05" value="<?= h((string)$gain) ?>" oninput="this.nextElementSibling.textContent=this.value" style="width:220px"><b><?= h((string)$gain) ?></b>
-      <button>Zapisz</button>
+      <input type="range" name="gain" min="0" max="1" step="0.05" value="<?= h((string)$gain) ?>" oninput="this.nextElementSibling.textContent=Math.round(Number(this.value)*100)+'%'" style="width:220px"><b><?= (int)round($gain * 100) ?>%</b>
+      <button>Zapisz bazę</button>
     </form>
-    <div class="small muted">Plik <code>config/wc-config.txt</code>; ESP czyta przy starcie (= wejściu do WC).</div>
+    <form method="post" style="margin-top:12px">
+      <input type="hidden" name="act" value="gain_schedule">
+      <label class="row" style="margin:0 0 10px"><input type="checkbox" name="enabled" value="1" <?= $gainScheduleEnabled ? 'checked' : '' ?>> harmonogram wg godziny</label>
+      <div id="gainSchedule">
+        <?php foreach ($gainSchedule as $row): ?>
+          <div class="schedule-row">
+            <div><label>Od godziny</label><input type="time" name="gain_from[]" value="<?= h($row['from']) ?>"></div>
+            <div><label>Gain</label><input type="range" name="gain_value[]" min="0" max="100" step="5" value="<?= (int)round($row['gain'] * 100) ?>" oninput="this.nextElementSibling.textContent=this.value+'%'"><b><?= (int)round($row['gain'] * 100) ?>%</b></div>
+            <button type="button" class="sm danger" onclick="this.closest('.schedule-row').remove()">Usuń</button>
+          </div>
+        <?php endforeach; ?>
+      </div>
+      <div class="row">
+        <button type="button" class="sm" onclick="addGainScheduleRow()">Dodaj próg</button>
+        <button class="primary">Zapisz harmonogram</button>
+      </div>
+    </form>
+    <div class="small muted" style="margin-top:8px">ESP czyta <code>config/wc-config.txt</code> przy starcie. Gdy harmonogram jest włączony, np. <b>22:00 = 30%</b>, <b>07:00 = 100%</b>; gdy go odznaczysz, działa bazowy gain.</div>
   </div>
 
   <div class="card">
@@ -234,5 +280,16 @@ wc_layout_top('Panel', 'home');
     Status JSON dla HA: <code>/wc-music/admin/api.php?action=status</code>.
   </div>
 </div>
+
+<template id="gainScheduleTpl">
+  <div class="schedule-row">
+    <div><label>Od godziny</label><input type="time" name="gain_from[]" value="22:00"></div>
+    <div><label>Gain</label><input type="range" name="gain_value[]" min="0" max="100" step="5" value="30" oninput="this.nextElementSibling.textContent=this.value+'%'"><b>30%</b></div>
+    <button type="button" class="sm danger" onclick="this.closest('.schedule-row').remove()">Usuń</button>
+  </div>
+</template>
+<script>
+function addGainScheduleRow(){document.getElementById('gainSchedule').insertAdjacentHTML('beforeend',document.getElementById('gainScheduleTpl').innerHTML);}
+</script>
 
 <?php wc_layout_bottom();

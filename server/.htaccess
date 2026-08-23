@@ -1,7 +1,11 @@
 # wc-music: playlista dla ESP32 generowana dynamicznie (firmware pobiera config/wc-playlist.txt)
+AddType application/manifest+json .webmanifest
+AddType image/svg+xml .svg
+
 RewriteEngine On
 RewriteBase /wc-music/
 RewriteRule ^config/wc-playlist\.txt$ playlist.php [L,QSA]
+RewriteRule ^config/wc-config\.txt$ config.php [L,QSA]
 
 # pliki konfiguracyjne JSON nie są potrzebne z zewnątrz
 <FilesMatch "\.json$">
