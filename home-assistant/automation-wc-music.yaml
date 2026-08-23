@@ -1,0 +1,32 @@
+- id: '1787849000004'
+  alias: WC music - wizyta (webhook z NAS)
+  description: >-
+    NAS (wc-music/playlist.php) woła ten webhook przy każdym pobraniu playlisty przez ESP32 w WC
+    (= ktoś wszedł i zapaliło się światło). Zapisuje wpis w Dzienniku i odświeża sensory REST.
+    Tu możesz dołożyć własne akcje (np. powiadomienie).
+  triggers:
+    - trigger: webhook
+      webhook_id: TWOJ_WEBHOOK_ID
+      allowed_methods:
+        - POST
+      local_only: true
+  conditions:
+    - condition: template
+      value_template: "{{ trigger.json.is_esp | default(false) }}"
+  actions:
+    - action: logbook.log
+      data:
+        name: WC music
+        entity_id: sensor.wc_music_playlista
+        message: >-
+          wizyta w WC — gra: {{ trigger.json.event_name }} ({{ trigger.json.tracks }} utworów, {{ trigger.json.mode }})
+    - delay: '00:00:02'
+    - action: homeassistant.update_entity
+      target:
+        entity_id:
+          - sensor.wc_music_playlista
+          - sensor.wc_music_wizyty_dzis
+          - sensor.wc_music_wizyty_7_dni
+          - sensor.wc_music_ostatnia_wizyta
+  mode: queued
+  max: 10

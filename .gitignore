@@ -1,0 +1,13 @@
+# muzyka nie trafia do repo (prawa autorskie)
+*.mp3
+*.wav
+*.wma
+*.m4a
+songs/
+events/
+backup/
+logs/
+config/wc-playlist.txt
+config/settings.json
+config/events.json
+_rename_map.json

@@ -1,0 +1,10 @@
+{
+  "base_url": "http://IP_TWOJEGO_NAS/wc-music/",
+  "max_tracks": 160,
+  "default_dir": "songs",
+  "events_dir": "events",
+  "timezone": "Europe/Warsaw",
+  "ha_webhook_url": "http://IP_HOME_ASSISTANTA:8123/api/webhook/TWOJ_WEBHOOK_ID",
+  "log_fetches": true,
+  "visit_gap_min": 3
+}

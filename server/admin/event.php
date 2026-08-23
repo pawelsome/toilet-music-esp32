@@ -1,0 +1,371 @@
+<?php
+declare(strict_types=1);
+require __DIR__ . '/_common.php';
+
+$data = wc_events_load();
+$settings = wc_settings();
+$id = wc_slug((string)($_GET['id'] ?? $_POST['orig_id'] ?? ''));
+$ev = null;
+foreach ($data['events'] as $e) {
+    if ($e['id'] === $id) {
+        $ev = $e;
+    }
+}
+$isNew = $ev === null;
+
+/* ------------------------------------------------------------- POST actions */
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $act = (string)($_POST['act'] ?? 'save');
+    try {
+        if ($act === 'save') {
+            $name = trim((string)($_POST['name'] ?? ''));
+            if ($name === '') {
+                throw new RuntimeException('Podaj nazwę.');
+            }
+            $newId = wc_slug((string)($_POST['id'] ?? '')) ?: wc_slug($name);
+            if ($newId === '') {
+                throw new RuntimeException('Nie da się zbudować identyfikatora z tej nazwy.');
+            }
+            if ($newId !== $id) {
+                foreach ($data['events'] as $e) {
+                    if ($e['id'] === $newId) {
+                        throw new RuntimeException("Identyfikator '$newId' jest już zajęty.");
+                    }
+                }
+            }
+            // reguły
+            $rules = [];
+            $rt = (array)($_POST['rtype'] ?? []);
+            foreach ($rt as $i => $type) {
+                $r = ['type' => $type];
+                switch ($type) {
+                    case 'yearly':
+                        $r['from'] = wc_md_from_input((string)($_POST['r_yfrom'][$i] ?? ''));
+                        $r['to']   = wc_md_from_input((string)($_POST['r_yto'][$i] ?? '')) ?: $r['from'];
+                        break;
+                    case 'range':
+                        $r['from'] = (string)($_POST['r_rfrom'][$i] ?? '');
+                        $r['to']   = (string)($_POST['r_rto'][$i] ?? '') ?: $r['from'];
+                        if ($r['from'] && $r['to'] < $r['from']) {
+                            [$r['from'], $r['to']] = [$r['to'], $r['from']];
+                        }
+                        break;
+                    case 'easter':
+                        $r['offset_from'] = (int)($_POST['r_efrom'][$i] ?? 0);
+                        $r['offset_to']   = (int)($_POST['r_eto'][$i] ?? $r['offset_from']);
+                        if ($r['offset_to'] < $r['offset_from']) {
+                            [$r['offset_from'], $r['offset_to']] = [$r['offset_to'], $r['offset_from']];
+                        }
+                        break;
+                    case 'weekday':
+                        $r['days'] = array_map('intval', (array)($_POST['r_days'][$i] ?? []));
+                        break;
+                }
+                $n = wc_rule_normalize($r);
+                if ($n) {
+                    $rules[] = $n;
+                }
+            }
+            $new = wc_event_normalize([
+                'id'        => $newId,
+                'name'      => $name,
+                'icon'      => trim((string)($_POST['icon'] ?? '🎵')) ?: '🎵',
+                'enabled'   => !empty($_POST['enabled']),
+                'priority'  => (int)($_POST['priority'] ?? 10),
+                'mode'      => (string)($_POST['mode'] ?? 'only'),
+                'mix_ratio' => ((float)($_POST['mix_ratio'] ?? 60)) / 100,
+                'time_from' => (string)($_POST['time_from'] ?? ''),
+                'time_to'   => (string)($_POST['time_to'] ?? ''),
+                'notes'     => trim((string)($_POST['notes'] ?? '')),
+                'dir'       => $ev['dir'] ?? ($settings['events_dir'] . '/' . $newId),
+                'rules'     => $rules,
+            ]);
+            if (!$isNew && $newId !== $id) {
+                // zmiana id: przenieś katalog jeśli był domyślny
+                $oldAbs = wc_dir_abs($ev['dir']);
+                $newRel = $settings['events_dir'] . '/' . $newId;
+                if ($ev['dir'] === $settings['events_dir'] . '/' . $id && is_dir($oldAbs) && !is_dir(wc_root() . '/' . $newRel)) {
+                    rename($oldAbs, wc_root() . '/' . $newRel);
+                    $new['dir'] = $newRel;
+                }
+            }
+            $replaced = false;
+            foreach ($data['events'] as &$e) {
+                if ($e['id'] === $id && !$isNew) {
+                    $e = $new;
+                    $replaced = true;
+                }
+            }
+            unset($e);
+            if (!$replaced) {
+                $data['events'][] = $new;
+            }
+            wc_events_save($data);
+            wc_ensure_event_dir($new);
+            flash('ok', ($isNew ? 'Dodano: ' : 'Zapisano: ') . $new['name']);
+            redirect('event.php?id=' . urlencode($new['id']));
+        }
+
+        if ($ev === null) {
+            throw new RuntimeException('Najpierw zapisz wydarzenie.');
+        }
+        $abs = wc_ensure_event_dir($ev);
+
+        if ($act === 'upload') {
+            $files = $_FILES['mp3'] ?? null;
+            if (!$files || !is_array($files['name'])) {
+                throw new RuntimeException('Brak plików.');
+            }
+            $ok = 0;
+            $errs = [];
+            foreach ($files['name'] as $i => $orig) {
+                if ($files['error'][$i] !== UPLOAD_ERR_OK) {
+                    $errs[] = "$orig: błąd uploadu (" . $files['error'][$i] . ')';
+                    continue;
+                }
+                if (!preg_match('/\.mp3$/i', (string)$orig)) {
+                    $errs[] = "$orig: tylko .mp3";
+                    continue;
+                }
+                $safe = !empty($_POST['sanitize']) ? wc_sanitize_filename((string)$orig) : basename((string)$orig);
+                $target = wc_unique_path($abs, $safe);
+                if (!move_uploaded_file($files['tmp_name'][$i], $target)) {
+                    $errs[] = "$orig: nie mogę zapisać";
+                    continue;
+                }
+                @chmod($target, 0666);
+                $ok++;
+            }
+            flash($errs ? 'info' : 'ok', "Wgrano $ok plików." . ($errs ? ' Problemy: ' . implode('; ', $errs) : ''));
+        } elseif ($act === 'delete_track') {
+            $f = basename((string)($_POST['file'] ?? ''));
+            $p = "$abs/$f";
+            if ($f === '' || !(is_file($p) || is_link($p))) {
+                throw new RuntimeException('Nie ma takiego pliku.');
+            }
+            unlink($p);
+            flash('ok', "Usunięto $f" . (is_link($p) ? ' (link)' : ''));
+        } elseif ($act === 'link_default') {
+            $sel = (array)($_POST['files'] ?? []);
+            $src = wc_dir_abs($settings['default_dir']);
+            $n = 0;
+            foreach ($sel as $f) {
+                $f = basename((string)$f);
+                if (!is_file("$src/$f")) {
+                    continue;
+                }
+                $t = "$abs/$f";
+                if (file_exists($t) || is_link($t)) {
+                    continue;
+                }
+                // link symboliczny względny: ../../songs/plik.mp3 (Apache ma FollowSymLinks)
+                $rel = str_repeat('../', substr_count(trim($ev['dir'], '/'), '/') + 1) . trim($settings['default_dir'], '/') . '/' . $f;
+                if (@symlink($rel, $t) || @copy("$src/$f", $t)) {
+                    $n++;
+                }
+            }
+            flash('ok', "Dodano $n utworów z puli domyślnej (linki symboliczne — oryginały zostają w songs/).");
+        } elseif ($act === 'sanitize') {
+            $n = 0;
+            foreach (wc_list_tracks($ev['dir']) as $f) {
+                $safe = wc_sanitize_filename($f);
+                if ($safe !== $f) {
+                    $t = wc_unique_path($abs, $safe);
+                    if (rename("$abs/$f", $t)) {
+                        $n++;
+                    }
+                }
+            }
+            flash('ok', "Zmieniono nazwy $n plików na bezpieczne (a-z0-9_).");
+        } elseif ($act === 'optimize') {
+            $ff = '/usr/bin/ffmpeg';
+            if (!is_executable($ff)) {
+                throw new RuntimeException('Brak ffmpeg na NAS.');
+            }
+            set_time_limit(0);
+            $n = 0;
+            $bad = [];
+            $bk = wc_root() . '/backup/original-mp3';
+            if (!is_dir($bk)) {
+                mkdir($bk, 0777, true);
+            }
+            foreach (wc_list_tracks($ev['dir']) as $f) {
+                $p = "$abs/$f";
+                if (is_link($p)) {
+                    continue; // linki z puli już zoptymalizowane
+                }
+                $b = "$bk/" . $ev['id'] . '__' . $f;
+                if (!is_file($b)) {
+                    copy($p, $b);
+                }
+                $tmp = "$abs/.$f.tmp.mp3";
+                $cmd = escapeshellarg($ff) . ' -y -i ' . escapeshellarg($b) . ' -vn -ar 44100 -ac 2 -ab 128k ' . escapeshellarg($tmp) . ' 2>&1';
+                exec($cmd, $out, $rc);
+                if ($rc === 0 && is_file($tmp) && filesize($tmp) > 10000) {
+                    rename($tmp, $p);
+                    @chmod($p, 0666);
+                    $n++;
+                } else {
+                    @unlink($tmp);
+                    $bad[] = $f;
+                }
+            }
+            flash($bad ? 'info' : 'ok', "Zoptymalizowano $n plików do CBR 128k/44.1kHz/stereo (backup w backup/original-mp3)." . ($bad ? ' Nieudane: ' . implode(', ', $bad) : ''));
+        }
+    } catch (Throwable $e) {
+        flash('err', 'Błąd: ' . $e->getMessage());
+    }
+    redirect('event.php?id=' . urlencode($ev['id'] ?? $id));
+}
+
+function wc_md_from_input(string $v): string
+{
+    // akceptuj "MM-DD", "DD.MM", "YYYY-MM-DD"
+    $v = trim($v);
+    if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $v, $m)) {
+        return $m[2] . '-' . $m[3];
+    }
+    if (preg_match('/^(\d{1,2})\.(\d{1,2})\.?$/', $v, $m)) {
+        return sprintf('%02d-%02d', (int)$m[2], (int)$m[1]);
+    }
+    if (preg_match('/^(\d{1,2})-(\d{1,2})$/', $v, $m)) {
+        return sprintf('%02d-%02d', (int)$m[1], (int)$m[2]);
+    }
+    return '';
+}
+
+function wc_unique_path(string $dir, string $name): string
+{
+    $t = "$dir/$name";
+    $stem = pathinfo($name, PATHINFO_FILENAME);
+    $ext = pathinfo($name, PATHINFO_EXTENSION);
+    $i = 2;
+    while (file_exists($t) || is_link($t)) {
+        $t = "$dir/{$stem}_$i.$ext";
+        $i++;
+    }
+    return $t;
+}
+
+/* --------------------------------------------------------------------- view */
+$ev = $ev ?? wc_event_normalize(['id' => '', 'name' => '', 'enabled' => true, 'priority' => 20, 'mode' => 'mix', 'mix_ratio' => 0.6, 'rules' => [['type' => 'yearly', 'from' => '', 'to' => '']]]);
+$tracks = $isNew ? [] : wc_event_tracks($ev);
+$defaultTracks = wc_list_tracks($settings['default_dir']);
+$absDir = $isNew ? '' : wc_dir_abs($ev['dir']);
+wc_layout_top($isNew ? 'Nowe wydarzenie' : $ev['name'], $isNew ? 'new' : '');
+?>
+<h1 style="margin:0 0 12px"><?= $isNew ? '➕ Nowe wydarzenie' : h($ev['icon'] . ' ' . $ev['name']) ?></h1>
+
+<div class="grid">
+<form method="post" class="card" id="evform">
+  <h2>Dane i kalendarz</h2>
+  <input type="hidden" name="act" value="save"><input type="hidden" name="orig_id" value="<?= h($id) ?>">
+  <div class="row">
+    <div style="flex:2"><label>Nazwa</label><input name="name" value="<?= h($ev['name']) ?>" required style="width:100%"></div>
+    <div><label>Ikona (emoji)</label><input name="icon" value="<?= h($ev['icon']) ?>" style="width:70px"></div>
+    <div><label>Identyfikator (katalog)</label><input name="id" value="<?= h($ev['id']) ?>" placeholder="auto z nazwy" style="width:170px"></div>
+  </div>
+  <div class="row">
+    <div><label>Włączone</label><input type="checkbox" name="enabled" value="1" <?= $ev['enabled'] ? 'checked' : '' ?>></div>
+    <div><label>Priorytet (wyższy wygrywa)</label><input type="number" name="priority" value="<?= (int)$ev['priority'] ?>" style="width:90px"></div>
+    <div><label>Tryb</label><select name="mode" id="mode"><option value="only" <?= $ev['mode'] === 'only' ? 'selected' : '' ?>>tylko wydarzenie</option><option value="mix" <?= $ev['mode'] === 'mix' ? 'selected' : '' ?>>mix z pulą domyślną</option></select></div>
+    <div id="ratiobox"><label>Udział wydarzenia w miksie (%)</label><input type="number" name="mix_ratio" value="<?= (int)round($ev['mix_ratio'] * 100) ?>" min="5" max="95" style="width:80px"></div>
+  </div>
+  <div class="row">
+    <div><label>Tylko w godzinach (opcjonalnie) od</label><input type="time" name="time_from" value="<?= h($ev['time_from']) ?>"></div>
+    <div><label>do</label><input type="time" name="time_to" value="<?= h($ev['time_to']) ?>"></div>
+    <div class="small muted" style="align-self:flex-end;padding-bottom:8px">puste = cały dzień; zakres może przechodzić przez północ</div>
+  </div>
+  <label>Notatki</label><input name="notes" value="<?= h($ev['notes']) ?>" style="width:100%">
+
+  <h2 style="margin-top:16px">Kiedy gra (reguły — wystarczy, że pasuje jedna)</h2>
+  <div id="rules">
+    <?php foreach ($ev['rules'] as $i => $r): ?>
+      <?= wc_rule_row($i, $r) ?>
+    <?php endforeach; ?>
+  </div>
+  <div class="row" style="margin-top:6px">
+    <button type="button" class="sm" onclick="addRule('yearly')">+ co roku (data)</button>
+    <button type="button" class="sm" onclick="addRule('range')">+ zakres dat</button>
+    <button type="button" class="sm" onclick="addRule('easter')">+ Wielkanoc ± dni</button>
+    <button type="button" class="sm" onclick="addRule('weekday')">+ dni tygodnia</button>
+  </div>
+  <div style="margin-top:14px" class="row"><button class="primary">💾 Zapisz</button> <a class="btn" href="index.php">wróć</a></div>
+</form>
+
+<div class="card">
+  <h2>Utwory wydarzenia <?= $isNew ? '' : '(' . count($tracks) . ')' ?></h2>
+  <?php if ($isNew): ?>
+    <div class="muted">Najpierw zapisz wydarzenie — powstanie katalog na MP3.</div>
+  <?php else: ?>
+    <div class="small muted">Katalog: <code><?= h($ev['dir']) ?>/</code> · SMB: <code>\\192.168.1.100\Web\wc-music\<?= h(str_replace('/', '\\', $ev['dir'])) ?>\</code></div>
+    <?php if (!$tracks): ?><div class="flash info" style="margin-top:8px">Katalog pusty — gdy wydarzenie będzie aktywne, ESP zagra pulę domyślną. Wgraj MP3 albo podlinkuj z puli.</div><?php endif; ?>
+    <table class="small" style="margin-top:8px">
+      <?php foreach ($tracks as $f): $p = "$absDir/$f"; $isLink = is_link($p); ?>
+      <tr><td><?= h($f) ?> <?= $isLink ? '<span class="badge">link z puli</span>' : '' ?></td><td class="muted"><?= is_file($p) ? wc_human_size((int)filesize($p)) : '?' ?></td>
+        <td style="text-align:right"><a class="btn sm" target="_blank" href="<?= h(wc_track_url($ev['dir'], $f)) ?>">▶</a>
+        <form method="post" style="display:inline" onsubmit="return confirm('Usunąć <?= h($f) ?>?')"><input type="hidden" name="act" value="delete_track"><input type="hidden" name="file" value="<?= h($f) ?>"><button class="sm danger">usuń</button></form></td></tr>
+      <?php endforeach; ?>
+    </table>
+
+    <h2 style="margin-top:16px">Wgraj MP3</h2>
+    <form method="post" enctype="multipart/form-data" class="row">
+      <input type="hidden" name="act" value="upload">
+      <input type="file" name="mp3[]" accept=".mp3,audio/mpeg" multiple required>
+      <label class="row" style="margin:0"><input type="checkbox" name="sanitize" value="1" checked> bezpieczne nazwy (a-z0-9_)</label>
+      <button class="primary">Wgraj</button>
+    </form>
+
+    <h2 style="margin-top:16px">Dodaj z puli domyślnej (songs/)</h2>
+    <form method="post">
+      <input type="hidden" name="act" value="link_default">
+      <input type="text" placeholder="filtruj…" oninput="filterList(this.value)" style="width:100%;margin-bottom:6px">
+      <select name="files[]" multiple size="10" id="deflist" style="width:100%">
+        <?php foreach ($defaultTracks as $f): ?><option value="<?= h($f) ?>" <?= in_array($f, $tracks, true) ? 'disabled' : '' ?>><?= h($f) ?></option><?php endforeach; ?>
+      </select>
+      <div class="row" style="margin-top:6px"><button>Dodaj zaznaczone (linki)</button><span class="small muted">Ctrl/Shift = wiele; linki symboliczne, bez kopiowania.</span></div>
+    </form>
+
+    <h2 style="margin-top:16px">Narzędzia</h2>
+    <div class="row">
+      <form method="post"><input type="hidden" name="act" value="sanitize"><button class="sm">Bezpieczne nazwy plików</button></form>
+      <form method="post" onsubmit="return confirm('Przekodować wszystkie MP3 tego wydarzenia do CBR 128k (ffmpeg, może potrwać)?')"><input type="hidden" name="act" value="optimize"><button class="sm">Optymalizuj MP3 (ffmpeg 128k)</button></form>
+      <a class="btn sm" target="_blank" href="../playlist.php?nolog=1&event=<?= h($ev['id']) ?>">Podgląd playlisty tego wydarzenia</a>
+    </div>
+    <p class="small muted">ESP32 najlepiej radzi sobie z CBR 128 kbps / 44.1 kHz — jak w Twoim skrypcie <code>update-wc-playlist.ps1 -OptimizeAudio</code>.</p>
+  <?php endif; ?>
+</div>
+</div>
+
+<template id="tpl-yearly"><?= wc_rule_row('__I__', ['type' => 'yearly', 'from' => '', 'to' => '']) ?></template>
+<template id="tpl-range"><?= wc_rule_row('__I__', ['type' => 'range', 'from' => '', 'to' => '']) ?></template>
+<template id="tpl-easter"><?= wc_rule_row('__I__', ['type' => 'easter', 'offset_from' => 0, 'offset_to' => 0]) ?></template>
+<template id="tpl-weekday"><?= wc_rule_row('__I__', ['type' => 'weekday', 'days' => []]) ?></template>
+<script>
+let ruleIdx = <?= count($ev['rules']) ?>;
+function addRule(type){const t=document.getElementById('tpl-'+type).innerHTML.replaceAll('__I__',String(ruleIdx++));document.getElementById('rules').insertAdjacentHTML('beforeend',t);}
+function rmRule(btn){btn.closest('.rule').remove();}
+function filterList(q){q=q.toLowerCase();for(const o of document.getElementById('deflist').options){o.hidden=q&&!o.text.toLowerCase().includes(q);}}
+function syncMode(){document.getElementById('ratiobox').style.display=document.getElementById('mode').value==='mix'?'':'none';}
+document.getElementById('mode').addEventListener('change',syncMode);syncMode();
+</script>
+<?php
+wc_layout_bottom();
+
+function wc_rule_row(string|int $i, array $r): string
+{
+    $dni = [1 => 'pon', 2 => 'wt', 3 => 'śr', 4 => 'czw', 5 => 'pt', 6 => 'sob', 7 => 'nd'];
+    $t = $r['type'];
+    $h = '<div class="rule" data-type="' . h($t) . '"><input type="hidden" name="rtype[' . $i . ']" value="' . h($t) . '">';
+    $h .= '<b class="small" style="min-width:110px">' . ['yearly' => 'co roku', 'range' => 'zakres dat', 'easter' => 'Wielkanoc', 'weekday' => 'dni tygodnia'][$t] . '</b>';
+    $h .= '<span class="f yearly">od <input name="r_yfrom[' . $i . ']" value="' . h($r['from'] ?? '') . '" placeholder="MM-DD" style="width:90px"> do <input name="r_yto[' . $i . ']" value="' . h($r['to'] ?? '') . '" placeholder="MM-DD" style="width:90px"> <span class="muted small">np. 12-24 do 12-26 (może przejść przez Nowy Rok)</span></span>';
+    $h .= '<span class="f range">od <input type="date" name="r_rfrom[' . $i . ']" value="' . h($r['from'] ?? '') . '"> do <input type="date" name="r_rto[' . $i . ']" value="' . h($r['to'] ?? '') . '"></span>';
+    $h .= '<span class="f easter">od <input type="number" name="r_efrom[' . $i . ']" value="' . (int)($r['offset_from'] ?? 0) . '" style="width:70px"> do <input type="number" name="r_eto[' . $i . ']" value="' . (int)($r['offset_to'] ?? 0) . '" style="width:70px"> <span class="muted small">dni względem Niedzieli Wielkanocnej (−1 = Wielka Sobota, +1 = Poniedziałek, −52 = Tłusty Czwartek)</span></span>';
+    $h .= '<span class="f weekday">';
+    foreach ($dni as $n => $lab) {
+        $chk = in_array($n, $r['days'] ?? [], true) ? 'checked' : '';
+        $h .= '<label class="row" style="margin:0 6px 0 0"><input type="checkbox" name="r_days[' . $i . '][]" value="' . $n . '" ' . $chk . '> ' . $lab . '</label>';
+    }
+    $h .= '</span><button type="button" class="sm danger" style="margin-left:auto" onclick="rmRule(this)">✕</button></div>';
+    return $h;
+}

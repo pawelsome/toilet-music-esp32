@@ -1,0 +1,702 @@
+<?php
+/**
+ * WC Music — biblioteka: kalendarz wydarzeń, generator playlisty, logi, status dla HA.
+ * PHP 8.2 (QNAP php-fpm). Brak zależności zewnętrznych.
+ */
+declare(strict_types=1);
+
+const WC_VERSION = '1.0.0';
+
+function wc_root(): string
+{
+    static $root = null;
+    if ($root === null) {
+        $root = realpath(__DIR__ . '/..') ?: dirname(__DIR__);
+    }
+    return $root;
+}
+
+/* ------------------------------------------------------------------ settings */
+
+function wc_default_settings(): array
+{
+    return [
+        'base_url'       => 'http://192.168.1.100/wc-music/',
+        'max_tracks'     => 160,          // limit MAX_TRACKS w firmware ESP32
+        'default_dir'    => 'songs',
+        'events_dir'     => 'events',
+        'timezone'       => 'Europe/Warsaw',
+        'ha_webhook_url' => '',           // np. http://192.168.1.102:8123/api/webhook/wc-music-visit
+        'log_fetches'    => true,
+        'visit_gap_min'  => 3,            // dwa pobrania w ciągu X min = jedna wizyta
+    ];
+}
+
+function wc_settings(): array
+{
+    static $cache = null;
+    if ($cache !== null) {
+        return $cache;
+    }
+    $file = wc_root() . '/config/settings.json';
+    $data = wc_default_settings();
+    if (is_file($file)) {
+        $json = json_decode((string)file_get_contents($file), true);
+        if (is_array($json)) {
+            $data = array_merge($data, $json);
+        }
+    }
+    if (!str_ends_with($data['base_url'], '/')) {
+        $data['base_url'] .= '/';
+    }
+    date_default_timezone_set($data['timezone'] ?: 'Europe/Warsaw');
+    return $cache = $data;
+}
+
+function wc_settings_save(array $settings): void
+{
+    wc_write_json(wc_root() . '/config/settings.json', $settings);
+}
+
+function wc_now(): DateTimeImmutable
+{
+    wc_settings();
+    return new DateTimeImmutable('now');
+}
+
+/* --------------------------------------------------------------------- json */
+
+function wc_write_json(string $file, array $data): void
+{
+    $dir = dirname($file);
+    if (!is_dir($dir)) {
+        mkdir($dir, 0777, true);
+    }
+    $tmp = $file . '.tmp.' . getmypid();
+    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($json === false) {
+        throw new RuntimeException('json_encode failed: ' . json_last_error_msg());
+    }
+    if (file_put_contents($tmp, $json . "\n", LOCK_EX) === false) {
+        throw new RuntimeException("Nie mogę zapisać $tmp");
+    }
+    @chmod($tmp, 0666);
+    if (!rename($tmp, $file)) {
+        @unlink($tmp);
+        throw new RuntimeException("Nie mogę podmienić $file");
+    }
+}
+
+/* ------------------------------------------------------------------- events */
+
+function wc_events_file(): string
+{
+    return wc_root() . '/config/events.json';
+}
+
+function wc_events_load(): array
+{
+    $file = wc_events_file();
+    $data = ['version' => 1, 'events' => [], 'override' => null];
+    if (is_file($file)) {
+        $json = json_decode((string)file_get_contents($file), true);
+        if (is_array($json)) {
+            $data = array_merge($data, $json);
+        }
+    }
+    if (!is_array($data['events'])) {
+        $data['events'] = [];
+    }
+    foreach ($data['events'] as &$ev) {
+        $ev = wc_event_normalize($ev);
+    }
+    unset($ev);
+    return $data;
+}
+
+function wc_events_save(array $data): void
+{
+    // sort by priority desc, name
+    usort($data['events'], fn($a, $b) => [$b['priority'], $a['name']] <=> [$a['priority'], $b['name']]);
+    wc_write_json(wc_events_file(), $data);
+}
+
+function wc_event_normalize(array $ev): array
+{
+    $ev['id']        = wc_slug((string)($ev['id'] ?? ''));
+    $ev['name']      = trim((string)($ev['name'] ?? $ev['id']));
+    $ev['icon']      = (string)($ev['icon'] ?? '🎵');
+    $ev['enabled']   = (bool)($ev['enabled'] ?? true);
+    $ev['priority']  = (int)($ev['priority'] ?? 10);
+    $ev['mode']      = in_array($ev['mode'] ?? '', ['only', 'mix'], true) ? $ev['mode'] : 'only';
+    $ev['mix_ratio'] = max(0.05, min(0.95, (float)($ev['mix_ratio'] ?? 0.6)));
+    $ev['time_from'] = wc_valid_hm($ev['time_from'] ?? '') ? $ev['time_from'] : '';
+    $ev['time_to']   = wc_valid_hm($ev['time_to'] ?? '') ? $ev['time_to'] : '';
+    $ev['dir']       = (string)($ev['dir'] ?? (wc_settings()['events_dir'] . '/' . $ev['id']));
+    $ev['notes']     = (string)($ev['notes'] ?? '');
+    $ev['rules']     = array_values(array_filter(array_map('wc_rule_normalize', is_array($ev['rules'] ?? null) ? $ev['rules'] : [])));
+    return $ev;
+}
+
+function wc_valid_hm(string $v): bool
+{
+    return (bool)preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $v);
+}
+
+function wc_rule_normalize(mixed $r): ?array
+{
+    if (!is_array($r)) {
+        return null;
+    }
+    $type = $r['type'] ?? '';
+    switch ($type) {
+        case 'yearly':  // co roku, MM-DD .. MM-DD (może przechodzić przez Nowy Rok)
+            if (!preg_match('/^\d{2}-\d{2}$/', (string)($r['from'] ?? '')) || !preg_match('/^\d{2}-\d{2}$/', (string)($r['to'] ?? ''))) {
+                return null;
+            }
+            return ['type' => 'yearly', 'from' => $r['from'], 'to' => $r['to']];
+        case 'range':   // jednorazowo, YYYY-MM-DD .. YYYY-MM-DD
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($r['from'] ?? '')) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($r['to'] ?? ''))) {
+                return null;
+            }
+            return ['type' => 'range', 'from' => $r['from'], 'to' => $r['to']];
+        case 'easter':  // względem Niedzieli Wielkanocnej: offset_from..offset_to dni
+            return ['type' => 'easter', 'offset_from' => (int)($r['offset_from'] ?? 0), 'offset_to' => (int)($r['offset_to'] ?? 0)];
+        case 'weekday': // dni tygodnia ISO 1=pon .. 7=nd
+            $days = array_values(array_unique(array_filter(array_map('intval', (array)($r['days'] ?? [])), fn($d) => $d >= 1 && $d <= 7)));
+            sort($days);
+            return $days ? ['type' => 'weekday', 'days' => $days] : null;
+        default:
+            return null;
+    }
+}
+
+function wc_slug(string $s): string
+{
+    $s = mb_strtolower(trim($s), 'UTF-8');
+    $s = strtr($s, ['ł' => 'l', 'Ł' => 'l', 'ą' => 'a', 'ć' => 'c', 'ę' => 'e', 'ń' => 'n', 'ó' => 'o', 'ś' => 's', 'ź' => 'z', 'ż' => 'z']);
+    $t = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $s);
+    if ($t !== false) {
+        $s = $t;
+    }
+    $s = preg_replace('/[^a-z0-9]+/', '-', $s) ?? '';
+    $s = trim($s, '-');
+    return substr($s, 0, 48);
+}
+
+/** Bezpieczna nazwa pliku mp3 (jak w update-wc-playlist.ps1 -RenameFiles). */
+function wc_sanitize_filename(string $name): string
+{
+    $base = pathinfo($name, PATHINFO_FILENAME);
+    $ext  = strtolower(pathinfo($name, PATHINFO_EXTENSION) ?: 'mp3');
+    $safe = wc_slug($base);
+    $safe = str_replace('-', '_', $safe);
+    if ($safe === '') {
+        $safe = 'track';
+    }
+    return $safe . '.' . ($ext === 'mp3' ? 'mp3' : $ext);
+}
+
+/* ---------------------------------------------------------------- calendar */
+
+/** Niedziela Wielkanocna (Meeus/Jones/Butcher), bez ext/calendar. */
+function wc_easter(int $year): DateTimeImmutable
+{
+    $a = $year % 19;
+    $b = intdiv($year, 100);
+    $c = $year % 100;
+    $d = intdiv($b, 4);
+    $e = $b % 4;
+    $f = intdiv($b + 8, 25);
+    $g = intdiv($b - $f + 1, 3);
+    $h = (19 * $a + $b - $d - $g + 15) % 30;
+    $i = intdiv($c, 4);
+    $k = $c % 4;
+    $l = (32 + 2 * $e + 2 * $i - $h - $k) % 7;
+    $m = intdiv($a + 11 * $h + 22 * $l, 451);
+    $month = intdiv($h + $l - 7 * $m + 114, 31);
+    $day = (($h + $l - 7 * $m + 114) % 31) + 1;
+    return new DateTimeImmutable(sprintf('%04d-%02d-%02d', $year, $month, $day));
+}
+
+function wc_rule_matches(array $rule, DateTimeImmutable $d): bool
+{
+    $md = $d->format('m-d');
+    $ymd = $d->format('Y-m-d');
+    switch ($rule['type']) {
+        case 'yearly':
+            [$from, $to] = [$rule['from'], $rule['to']];
+            if ($from <= $to) {
+                return $md >= $from && $md <= $to;
+            }
+            return $md >= $from || $md <= $to; // przez Nowy Rok, np. 12-31 .. 01-01
+        case 'range':
+            return $ymd >= $rule['from'] && $ymd <= $rule['to'];
+        case 'easter':
+            $e = wc_easter((int)$d->format('Y'));
+            $diff = (int)$e->diff($d->setTime(0, 0))->format('%r%a');
+            return $diff >= $rule['offset_from'] && $diff <= $rule['offset_to'];
+        case 'weekday':
+            return in_array((int)$d->format('N'), $rule['days'], true);
+    }
+    return false;
+}
+
+function wc_event_matches_date(array $ev, DateTimeImmutable $d): bool
+{
+    foreach ($ev['rules'] as $rule) {
+        if (wc_rule_matches($rule, $d)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function wc_event_matches_time(array $ev, DateTimeImmutable $d): bool
+{
+    if ($ev['time_from'] === '' || $ev['time_to'] === '') {
+        return true;
+    }
+    $hm = $d->format('H:i');
+    if ($ev['time_from'] <= $ev['time_to']) {
+        return $hm >= $ev['time_from'] && $hm <= $ev['time_to'];
+    }
+    return $hm >= $ev['time_from'] || $hm <= $ev['time_to']; // przez północ
+}
+
+/** Aktywne (włączone + pasująca data + godzina), posortowane wg priorytetu malejąco. */
+function wc_active_events(array $events, DateTimeImmutable $now): array
+{
+    $active = array_values(array_filter($events, fn($ev) => $ev['enabled'] && wc_event_matches_date($ev, $now) && wc_event_matches_time($ev, $now)));
+    usort($active, fn($a, $b) => [$b['priority'], $a['name']] <=> [$a['priority'], $b['name']]);
+    return $active;
+}
+
+/** Zwraca aktywny override (['event_id'=>..., 'until'=>...]) albo null. */
+function wc_override_active(array $data, DateTimeImmutable $now): ?array
+{
+    $ov = $data['override'] ?? null;
+    if (!is_array($ov) || empty($ov['until'])) {
+        return null;
+    }
+    try {
+        $until = new DateTimeImmutable($ov['until']);
+    } catch (Throwable) {
+        return null;
+    }
+    return $until > $now ? $ov : null;
+}
+
+function wc_rule_human(array $r): string
+{
+    $dni = [1 => 'pon', 2 => 'wt', 3 => 'śr', 4 => 'czw', 5 => 'pt', 6 => 'sob', 7 => 'nd'];
+    return match ($r['type']) {
+        'yearly'  => 'co roku ' . wc_md_human($r['from']) . ($r['from'] === $r['to'] ? '' : ' – ' . wc_md_human($r['to'])),
+        'range'   => ($r['from'] === $r['to'] ? $r['from'] : $r['from'] . ' – ' . $r['to']),
+        'easter'  => 'Wielkanoc ' . sprintf('%+d', $r['offset_from']) . ($r['offset_from'] === $r['offset_to'] ? '' : ' .. ' . sprintf('%+d', $r['offset_to'])) . ' dni',
+        'weekday' => implode(', ', array_map(fn($d) => $dni[$d], $r['days'])),
+        default   => '?',
+    };
+}
+
+function wc_md_human(string $md): string
+{
+    [$m, $d] = explode('-', $md);
+    $mies = ['', 'sty', 'lut', 'mar', 'kwi', 'maj', 'cze', 'lip', 'sie', 'wrz', 'paź', 'lis', 'gru'];
+    return (int)$d . ' ' . ($mies[(int)$m] ?? $m);
+}
+
+/** Nadchodzące dni z aktywnymi wydarzeniami (first day of each streak) w horyzoncie $days. */
+function wc_upcoming(array $events, DateTimeImmutable $from, int $days = 60): array
+{
+    $out = [];
+    $prev = [];
+    $day = $from->setTime(12, 0);
+    for ($i = 0; $i <= $days; $i++) {
+        $d = $day->modify("+$i day");
+        $ids = [];
+        foreach ($events as $ev) {
+            if ($ev['enabled'] && wc_event_matches_date($ev, $d)) {
+                $ids[] = $ev['id'];
+                if (!in_array($ev['id'], $prev, true)) {
+                    // znajdź koniec streaka
+                    $end = $d;
+                    for ($j = 1; $j <= 120; $j++) {
+                        $n = $d->modify("+$j day");
+                        if (!wc_event_matches_date($ev, $n)) {
+                            break;
+                        }
+                        $end = $n;
+                    }
+                    $out[] = ['date' => $d->format('Y-m-d'), 'to' => $end->format('Y-m-d'), 'event' => $ev, 'in_days' => $i];
+                }
+            }
+        }
+        $prev = $ids;
+    }
+    return $out;
+}
+
+/* ------------------------------------------------------------------- tracks */
+
+function wc_dir_abs(string $relDir): string
+{
+    $relDir = trim(str_replace('\\', '/', $relDir), '/');
+    if ($relDir === '' || str_contains($relDir, '..')) {
+        throw new InvalidArgumentException("Zły katalog: $relDir");
+    }
+    return wc_root() . '/' . $relDir;
+}
+
+/** Lista plików mp3 (nazwy) w katalogu względnym, posortowana. */
+function wc_list_tracks(string $relDir): array
+{
+    $abs = wc_dir_abs($relDir);
+    if (!is_dir($abs)) {
+        return [];
+    }
+    $files = [];
+    foreach (scandir($abs) ?: [] as $f) {
+        if ($f[0] === '.') {
+            continue;
+        }
+        $p = "$abs/$f";
+        if ((is_file($p) || is_link($p)) && preg_match('/\.mp3$/i', $f) && is_readable($p)) {
+            $files[] = $f;
+        }
+    }
+    sort($files, SORT_NATURAL | SORT_FLAG_CASE);
+    return $files;
+}
+
+function wc_track_url(string $relDir, string $file): string
+{
+    $relDir = trim(str_replace('\\', '/', $relDir), '/');
+    $segs = array_map('rawurlencode', explode('/', $relDir));
+    return wc_settings()['base_url'] . implode('/', $segs) . '/' . rawurlencode($file);
+}
+
+function wc_event_tracks(array $ev): array
+{
+    try {
+        return wc_list_tracks($ev['dir']);
+    } catch (Throwable) {
+        return [];
+    }
+}
+
+/* ------------------------------------------------------------ playlist build */
+
+/**
+ * Buduje playlistę na dany moment.
+ * @param array  $data   wynik wc_events_load()
+ * @param ?string $forceEventId  wymuś wydarzenie (podgląd/override); 'default' = pula domyślna
+ * @return array{source:string,event:?array,active:array,tracks:string[],event_tracks:int,default_tracks:int,mode:string}
+ */
+function wc_build_playlist(array $data, DateTimeImmutable $now, ?string $forceEventId = null): array
+{
+    $s = wc_settings();
+    $max = max(10, (int)$s['max_tracks']);
+    $defaultDir = $s['default_dir'];
+    $default = wc_list_tracks($defaultDir);
+    $defaultUrls = array_map(fn($f) => wc_track_url($defaultDir, $f), $default);
+
+    $byId = [];
+    foreach ($data['events'] as $ev) {
+        $byId[$ev['id']] = $ev;
+    }
+
+    $source = 'default';
+    $chosen = null;       // główne wydarzenie
+    $mixEvents = [];      // wydarzenia do miksu
+    $active = wc_active_events($data['events'], $now);
+
+    $force = $forceEventId;
+    if ($force === null) {
+        $ov = wc_override_active($data, $now);
+        if ($ov) {
+            $force = (string)$ov['event_id'];
+            $source = 'override';
+        }
+    } else {
+        $source = 'forced';
+    }
+
+    if ($force !== null) {
+        if ($force === 'default' || $force === '') {
+            $chosen = null;
+            $mixEvents = [];
+        } elseif (isset($byId[$force])) {
+            $chosen = $byId[$force];
+            $mixEvents = [$chosen];
+        }
+    } elseif ($active) {
+        $source = 'event';
+        $chosen = $active[0];
+        $mixEvents = $active;
+    }
+
+    $tracks = [];
+    $eventCount = 0;
+    $mode = 'default';
+
+    if ($chosen) {
+        $evTracks = wc_event_tracks($chosen);
+        $evUrls = array_map(fn($f) => wc_track_url($chosen['dir'], $f), $evTracks);
+        if ($chosen['mode'] === 'only' && $evUrls) {
+            $mode = 'only';
+            shuffle($evUrls);
+            $tracks = $evUrls;
+            $eventCount = count($evUrls);
+        } else {
+            // mix: wszystkie aktywne wydarzenia w trybie mix (albo wybrane, jeśli 'only' ale puste -> mix/default)
+            $pool = [];
+            $ratio = 0.0;
+            foreach ($mixEvents as $ev) {
+                if ($ev['id'] !== $chosen['id'] && $ev['mode'] !== 'mix') {
+                    continue; // niżej-priorytetowe 'only' nie wchodzą do miksu
+                }
+                foreach (wc_event_tracks($ev) as $f) {
+                    $pool[] = wc_track_url($ev['dir'], $f);
+                }
+                $ratio = max($ratio, (float)$ev['mix_ratio']);
+            }
+            $pool = array_values(array_unique($pool));
+            if ($pool) {
+                $mode = 'mix';
+                $eventSlots = (int)round($max * $ratio);
+                $defSlots = $max - $eventSlots;
+                shuffle($pool);
+                $evPart = [];
+                for ($i = 0; $i < $eventSlots; $i++) {
+                    $evPart[] = $pool[$i % count($pool)];
+                }
+                $def = $defaultUrls;
+                shuffle($def);
+                $defPart = array_slice($def, 0, $defSlots);
+                $tracks = array_merge($evPart, $defPart);
+                shuffle($tracks);
+                $eventCount = count($pool);
+            }
+        }
+    }
+
+    if (!$tracks) {
+        $mode = 'default';
+        if (!$chosen) {
+            $source = $source === 'forced' || $source === 'override' ? $source : 'default';
+        }
+        $tracks = $defaultUrls;
+        shuffle($tracks);
+    }
+
+    $tracks = array_slice($tracks, 0, $max);
+
+    return [
+        'source'         => $source,
+        'event'          => $chosen,
+        'active'         => $active,
+        'tracks'         => $tracks,
+        'event_tracks'   => $eventCount,
+        'default_tracks' => count($defaultUrls),
+        'mode'           => $mode,
+    ];
+}
+
+/* --------------------------------------------------------------------- gain */
+
+function wc_gain_get(): float
+{
+    $f = wc_root() . '/config/wc-config.txt';
+    if (is_file($f) && preg_match('/gain\s*=\s*([0-9.]+)/i', (string)file_get_contents($f), $m)) {
+        return (float)$m[1];
+    }
+    return 0.25;
+}
+
+function wc_gain_set(float $g): void
+{
+    $g = max(0.0, min(1.0, $g));
+    $f = wc_root() . '/config/wc-config.txt';
+    file_put_contents($f, 'gain=' . rtrim(rtrim(number_format($g, 2, '.', ''), '0'), '.') . "\n", LOCK_EX);
+}
+
+/* ---------------------------------------------------------------------- log */
+
+function wc_log_file(): string
+{
+    return wc_root() . '/logs/wc-fetch-log.csv';
+}
+
+function wc_log_fetch(array $res, string $ip, string $ua): void
+{
+    if (!wc_settings()['log_fetches']) {
+        return;
+    }
+    $f = wc_log_file();
+    $new = !is_file($f);
+    $fh = @fopen($f, 'a');
+    if (!$fh) {
+        return;
+    }
+    if ($new) {
+        fputcsv($fh, ['ts', 'ip', 'ua', 'source', 'mode', 'event_id', 'event_name', 'tracks']);
+    }
+    fputcsv($fh, [
+        wc_now()->format('Y-m-d H:i:s'), $ip, substr($ua, 0, 80), $res['source'], $res['mode'],
+        $res['event']['id'] ?? '', $res['event']['name'] ?? '', count($res['tracks']),
+    ]);
+    fclose($fh);
+}
+
+/** Ostatnie N wpisów logu (najnowsze pierwsze). */
+function wc_log_tail(int $n = 20): array
+{
+    $f = wc_log_file();
+    if (!is_file($f)) {
+        return [];
+    }
+    $lines = file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+    array_shift($lines); // header
+    $lines = array_slice($lines, -$n);
+    $out = [];
+    foreach (array_reverse($lines) as $l) {
+        $r = str_getcsv($l);
+        if (count($r) >= 8) {
+            $out[] = ['ts' => $r[0], 'ip' => $r[1], 'ua' => $r[2], 'source' => $r[3], 'mode' => $r[4], 'event_id' => $r[5], 'event_name' => $r[6], 'tracks' => (int)$r[7]];
+        }
+    }
+    return $out;
+}
+
+/** Statystyki wizyt (pobrania z ESP liczone z odstępem visit_gap_min). */
+function wc_visits(DateTimeImmutable $now): array
+{
+    $f = wc_log_file();
+    $res = ['today' => 0, 'week' => 0, 'last' => null, 'last_esp' => null];
+    if (!is_file($f)) {
+        return $res;
+    }
+    $lines = file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+    array_shift($lines);
+    $gap = max(0, (int)wc_settings()['visit_gap_min']) * 60;
+    $today = $now->format('Y-m-d');
+    $weekStart = $now->modify('-6 days')->format('Y-m-d');
+    $prevTs = 0;
+    foreach ($lines as $l) {
+        $r = str_getcsv($l);
+        if (count($r) < 8) {
+            continue;
+        }
+        $ts = strtotime($r[0]) ?: 0;
+        $isEsp = stripos($r[2], 'esp') !== false;
+        $res['last'] = $r[0];
+        if (!$isEsp) {
+            continue;
+        }
+        $res['last_esp'] = $r[0];
+        if ($ts - $prevTs < $gap) {
+            $prevTs = $ts;
+            continue; // ten sam pobyt (restart/ponowne pobranie)
+        }
+        $prevTs = $ts;
+        $d = substr($r[0], 0, 10);
+        if ($d === $today) {
+            $res['today']++;
+        }
+        if ($d >= $weekStart) {
+            $res['week']++;
+        }
+    }
+    return $res;
+}
+
+/* ----------------------------------------------------------------------- HA */
+
+/** Fire-and-forget POST JSON do webhooka HA (max ~1 s). */
+function wc_ha_notify(array $payload): void
+{
+    $url = trim((string)wc_settings()['ha_webhook_url']);
+    if ($url === '' || !function_exists('curl_init')) {
+        return;
+    }
+    $ch = curl_init($url);
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE),
+        CURLOPT_HTTPHEADER => ['Content-Type: application/json'],
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_CONNECTTIMEOUT_MS => 700,
+        CURLOPT_TIMEOUT_MS => 1200,
+    ]);
+    $res = @curl_exec($ch);
+    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    $err = curl_error($ch);
+    curl_close($ch);
+    @file_put_contents(wc_root() . '/logs/wc-ha-notify.log',
+        wc_now()->format('Y-m-d H:i:s') . " code=$code" . ($err ? " err=$err" : '') . ' ' . json_encode($payload, JSON_UNESCAPED_UNICODE) . "\n", FILE_APPEND);
+}
+
+/* ------------------------------------------------------------------- status */
+
+function wc_status(): array
+{
+    $now = wc_now();
+    $data = wc_events_load();
+    $res = wc_build_playlist($data, $now);
+    $ov = wc_override_active($data, $now);
+    $visits = wc_visits($now);
+    $upc = wc_upcoming($data['events'], $now, 60);
+    $ev = $res['event'];
+    return [
+        'now'            => $now->format(DATE_ATOM),
+        'version'        => WC_VERSION,
+        'source'         => $res['source'],
+        'mode'           => $res['mode'],
+        'active_id'      => $ev['id'] ?? 'default',
+        'active_name'    => $ev ? ($ev['icon'] . ' ' . $ev['name']) : 'Domyślna playlista',
+        'active_events'  => array_map(fn($e) => ['id' => $e['id'], 'name' => $e['name'], 'icon' => $e['icon'], 'priority' => $e['priority'], 'mode' => $e['mode']], $res['active']),
+        'tracks'         => count($res['tracks']),
+        'event_tracks'   => $res['event_tracks'],
+        'default_tracks' => $res['default_tracks'],
+        'override'       => $ov ? ['event_id' => $ov['event_id'], 'until' => $ov['until'], 'name' => $ov['name'] ?? ''] : null,
+        'gain'           => wc_gain_get(),
+        'visits_today'   => $visits['today'],
+        'visits_week'    => $visits['week'],
+        'last_fetch'     => $visits['last'],
+        'last_visit'     => $visits['last_esp'],
+        'last_fetch_iso' => $visits['last'] ? (new DateTimeImmutable($visits['last']))->format(DATE_ATOM) : null,
+        'last_visit_iso' => $visits['last_esp'] ? (new DateTimeImmutable($visits['last_esp']))->format(DATE_ATOM) : null,
+        'next_event'     => $upc ? ['id' => $upc[0]['event']['id'], 'name' => $upc[0]['event']['icon'] . ' ' . $upc[0]['event']['name'], 'date' => $upc[0]['date'], 'in_days' => $upc[0]['in_days']] : null,
+        'upcoming'       => array_map(fn($u) => ['date' => $u['date'], 'to' => $u['to'], 'in_days' => $u['in_days'], 'id' => $u['event']['id'], 'name' => $u['event']['name'], 'icon' => $u['event']['icon']], array_slice($upc, 0, 8)),
+    ];
+}
+
+/* ------------------------------------------------------------------ helpers */
+
+function h(?string $s): string
+{
+    return htmlspecialchars((string)$s, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
+function wc_human_size(int $bytes): string
+{
+    if ($bytes >= 1048576) {
+        return number_format($bytes / 1048576, 1, ',', '') . ' MB';
+    }
+    if ($bytes >= 1024) {
+        return number_format($bytes / 1024, 0, ',', '') . ' kB';
+    }
+    return $bytes . ' B';
+}
+
+/** Tworzy katalog wydarzenia, jeśli nie istnieje. */
+function wc_ensure_event_dir(array $ev): string
+{
+    $abs = wc_dir_abs($ev['dir']);
+    if (!is_dir($abs)) {
+        mkdir($abs, 0777, true);
+        @chmod($abs, 0777);
+    }
+    return $abs;
+}

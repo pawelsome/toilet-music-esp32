@@ -1,0 +1,195 @@
+{
+  "version": 1,
+  "override": null,
+  "events": [
+    {
+      "id": "urodziny-pawel",
+      "name": "Urodziny Pawła",
+      "icon": "🎂",
+      "enabled": false,
+      "priority": 60,
+      "mode": "only",
+      "mix_ratio": 0.7,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/urodziny-pawel",
+      "notes": "USTAW DATĘ: dodaj regułę 'co roku' z dniem urodzin i włącz wydarzenie.",
+      "rules": []
+    },
+    {
+      "id": "boze-narodzenie",
+      "name": "Boże Narodzenie",
+      "icon": "🎄",
+      "enabled": true,
+      "priority": 50,
+      "mode": "only",
+      "mix_ratio": 0.7,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/boze-narodzenie",
+      "notes": "Wigilia + dwa dni świąt.",
+      "rules": [
+        { "type": "yearly", "from": "12-24", "to": "12-26" }
+      ]
+    },
+    {
+      "id": "sylwester",
+      "name": "Sylwester i Nowy Rok",
+      "icon": "🎆",
+      "enabled": true,
+      "priority": 50,
+      "mode": "only",
+      "mix_ratio": 0.7,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/sylwester",
+      "notes": "",
+      "rules": [
+        { "type": "yearly", "from": "12-31", "to": "01-01" }
+      ]
+    },
+    {
+      "id": "wielkanoc",
+      "name": "Wielkanoc",
+      "icon": "🐣",
+      "enabled": true,
+      "priority": 40,
+      "mode": "only",
+      "mix_ratio": 0.6,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/wielkanoc",
+      "notes": "Wielka Sobota – Poniedziałek Wielkanocny (liczone automatycznie).",
+      "rules": [
+        { "type": "easter", "offset_from": -1, "offset_to": 1 }
+      ]
+    },
+    {
+      "id": "halloween",
+      "name": "Halloween",
+      "icon": "🎃",
+      "enabled": true,
+      "priority": 30,
+      "mode": "mix",
+      "mix_ratio": 0.6,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/halloween",
+      "notes": "",
+      "rules": [
+        { "type": "yearly", "from": "10-31", "to": "10-31" }
+      ]
+    },
+    {
+      "id": "walentynki",
+      "name": "Walentynki",
+      "icon": "💘",
+      "enabled": true,
+      "priority": 30,
+      "mode": "mix",
+      "mix_ratio": 0.5,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/walentynki",
+      "notes": "",
+      "rules": [
+        { "type": "yearly", "from": "02-14", "to": "02-14" }
+      ]
+    },
+    {
+      "id": "mikolajki",
+      "name": "Mikołajki",
+      "icon": "🎅",
+      "enabled": true,
+      "priority": 30,
+      "mode": "mix",
+      "mix_ratio": 0.5,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/mikolajki",
+      "notes": "",
+      "rules": [
+        { "type": "yearly", "from": "12-06", "to": "12-06" }
+      ]
+    },
+    {
+      "id": "burning-man",
+      "name": "Burning Man",
+      "icon": "🔥",
+      "enabled": true,
+      "priority": 20,
+      "mode": "mix",
+      "mix_ratio": 0.5,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/burning-man",
+      "notes": "2026: 30 sie – 7 wrz. Co roku zaktualizuj zakres (tydzień do Labor Day).",
+      "rules": [
+        { "type": "range", "from": "2026-08-30", "to": "2026-09-07" }
+      ]
+    },
+    {
+      "id": "tomorrowland",
+      "name": "Tomorrowland",
+      "icon": "🎪",
+      "enabled": true,
+      "priority": 20,
+      "mode": "mix",
+      "mix_ratio": 0.6,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/tomorrowland",
+      "notes": "Zwykle dwa ostatnie weekendy lipca — sprawdź daty na kolejny rok.",
+      "rules": [
+        { "type": "range", "from": "2026-07-17", "to": "2026-07-19" },
+        { "type": "range", "from": "2026-07-24", "to": "2026-07-26" }
+      ]
+    },
+    {
+      "id": "mundial",
+      "name": "Mundial",
+      "icon": "⚽",
+      "enabled": true,
+      "priority": 20,
+      "mode": "mix",
+      "mix_ratio": 0.5,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/mundial",
+      "notes": "MŚ 2026: 11 cze – 19 lip 2026. Następne: 2030 — dopisz zakres.",
+      "rules": [
+        { "type": "range", "from": "2026-06-11", "to": "2026-07-19" }
+      ]
+    },
+    {
+      "id": "final-ligi-mistrzow",
+      "name": "Finał Ligi Mistrzów",
+      "icon": "🏆",
+      "enabled": false,
+      "priority": 25,
+      "mode": "only",
+      "mix_ratio": 0.6,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/final-ligi-mistrzow",
+      "notes": "USTAW DATĘ finału (zakres 1 dzień) i włącz.",
+      "rules": []
+    },
+    {
+      "id": "weekend",
+      "name": "Weekendowa impreza",
+      "icon": "🪩",
+      "enabled": false,
+      "priority": 5,
+      "mode": "mix",
+      "mix_ratio": 0.3,
+      "time_from": "",
+      "time_to": "",
+      "dir": "events/weekend",
+      "notes": "Przykład reguły 'dni tygodnia' — włącz, gdy wrzucisz utwory.",
+      "rules": [
+        { "type": "weekday", "days": [6, 7] }
+      ]
+    }
+  ]
+}

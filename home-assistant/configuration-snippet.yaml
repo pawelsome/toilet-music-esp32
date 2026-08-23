@@ -1,0 +1,46 @@
+
+# ===== WC music (NAS: /share/Web/wc-music, panel http://IP_TWOJEGO_NAS/wc-music/admin/) =====
+rest:
+  - resource: "http://IP_TWOJEGO_NAS/wc-music/admin/api.php?action=status"
+    scan_interval: 60
+    timeout: 10
+    sensor:
+      - name: "WC music playlista"
+        unique_id: wc_music_playlista
+        value_template: "{{ value_json.active_name }}"
+        icon: mdi:music-box-multiple
+        json_attributes:
+          - active_id
+          - source
+          - mode
+          - tracks
+          - event_tracks
+          - default_tracks
+          - override
+          - upcoming
+          - next_event
+          - gain
+          - version
+      - name: "WC music wizyty dziś"
+        unique_id: wc_music_wizyty_dzis
+        value_template: "{{ value_json.visits_today }}"
+        icon: mdi:toilet
+        state_class: measurement
+      - name: "WC music wizyty 7 dni"
+        unique_id: wc_music_wizyty_7_dni
+        value_template: "{{ value_json.visits_week }}"
+        icon: mdi:toilet
+        state_class: measurement
+      - name: "WC music ostatnia wizyta"
+        unique_id: wc_music_ostatnia_wizyta
+        value_template: "{{ value_json.last_visit_iso if value_json.last_visit_iso else none }}"
+        device_class: timestamp
+        icon: mdi:clock-outline
+
+rest_command:
+  wc_music_override:
+    url: "http://IP_TWOJEGO_NAS/wc-music/admin/api.php?action=override&event={{ event }}&hours={{ hours | default(3) }}"
+  wc_music_override_clear:
+    url: "http://IP_TWOJEGO_NAS/wc-music/admin/api.php?action=override&clear=1"
+  wc_music_gain:
+    url: "http://IP_TWOJEGO_NAS/wc-music/admin/api.php?action=gain&value={{ value }}"
