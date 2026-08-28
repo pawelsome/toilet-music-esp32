@@ -744,6 +744,111 @@ function wc_visits(DateTimeImmutable $now): array
     return $res;
 }
 
+/* ------------------------------------------------------------ play log */
+
+function wc_play_log_file(): string
+{
+    return wc_root() . '/logs/wc-play-log.csv';
+}
+
+/** Ładna nazwa z pliku: "a_ha_take_on_me.mp3" -> "A Ha Take On Me". */
+function wc_track_title(string $file): string
+{
+    $t = preg_replace('/\.mp3$/i', '', $file) ?? $file;
+    $t = str_replace(['_', '-'], ' ', $t);
+    $t = preg_replace('/\s+/', ' ', trim($t)) ?? $t;
+    return mb_convert_case($t, MB_CASE_TITLE, 'UTF-8');
+}
+
+/** Identyfikator playlisty z relatywnej ścieżki pliku (events/<id>/x.mp3 -> id, songs/x.mp3 -> default). */
+function wc_track_playlist(string $rel): string
+{
+    if (preg_match('~^events/([^/]+)/~', $rel, $m)) {
+        return $m[1];
+    }
+    return 'default';
+}
+
+function wc_log_play(string $rel, string $ip, string $ua): void
+{
+    $f = wc_play_log_file();
+    $new = !is_file($f);
+    $fh = @fopen($f, 'a');
+    if (!$fh) {
+        return;
+    }
+    if ($new) {
+        fputcsv($fh, ['ts', 'ip', 'esp', 'playlist', 'file', 'title', 'ua']);
+    }
+    $file = basename($rel);
+    fputcsv($fh, [
+        wc_now()->format('Y-m-d H:i:s'), $ip, stripos($ua, 'esp') !== false ? 1 : 0,
+        wc_track_playlist($rel), $rel, wc_track_title($file), substr($ua, 0, 60),
+    ]);
+    fclose($fh);
+}
+
+/** Ostatnie odtworzenia (najnowsze pierwsze). $espOnly = tylko z ESP (bez podglądów z przeglądarki). */
+function wc_play_tail(int $n = 20, bool $espOnly = true): array
+{
+    $f = wc_play_log_file();
+    if (!is_file($f)) {
+        return [];
+    }
+    $lines = file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+    array_shift($lines);
+    $out = [];
+    for ($i = count($lines) - 1; $i >= 0 && count($out) < $n; $i--) {
+        $r = str_getcsv($lines[$i]);
+        if (count($r) < 7) {
+            continue;
+        }
+        if ($espOnly && (int)$r[2] !== 1) {
+            continue;
+        }
+        $out[] = ['ts' => $r[0], 'ip' => $r[1], 'esp' => (int)$r[2], 'playlist' => $r[3], 'file' => $r[4], 'title' => $r[5], 'ua' => $r[6]];
+    }
+    return $out;
+}
+
+/** Statystyki odtworzeń: dziś, 7 dni, top utworów z ostatnich $days dni (tylko ESP). */
+function wc_play_stats(DateTimeImmutable $now, int $days = 30, int $top = 10): array
+{
+    $f = wc_play_log_file();
+    $res = ['today' => 0, 'week' => 0, 'period_days' => $days, 'top' => [], 'last' => null];
+    if (!is_file($f)) {
+        return $res;
+    }
+    $lines = file($f, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+    array_shift($lines);
+    $today = $now->format('Y-m-d');
+    $weekStart = $now->modify('-6 days')->format('Y-m-d');
+    $periodStart = $now->modify('-' . ($days - 1) . ' days')->format('Y-m-d');
+    $count = [];
+    foreach ($lines as $l) {
+        $r = str_getcsv($l);
+        if (count($r) < 7 || (int)$r[2] !== 1) {
+            continue;
+        }
+        $d = substr($r[0], 0, 10);
+        if ($d === $today) {
+            $res['today']++;
+        }
+        if ($d >= $weekStart) {
+            $res['week']++;
+        }
+        if ($d >= $periodStart) {
+            $k = $r[4];
+            $count[$k] = ($count[$k] ?? ['n' => 0, 'title' => $r[5], 'playlist' => $r[3], 'file' => $r[4]]);
+            $count[$k]['n']++;
+        }
+        $res['last'] = ['ts' => $r[0], 'title' => $r[5], 'playlist' => $r[3], 'file' => $r[4]];
+    }
+    uasort($count, fn($a, $b) => $b['n'] <=> $a['n']);
+    $res['top'] = array_values(array_slice($count, 0, $top));
+    return $res;
+}
+
 /* ----------------------------------------------------------------------- HA */
 
 /** Fire-and-forget POST JSON do webhooka HA (max ~1 s). */
@@ -803,6 +908,11 @@ function wc_status(): array
         'last_visit'     => $visits['last_esp'],
         'last_fetch_iso' => $visits['last'] ? (new DateTimeImmutable($visits['last']))->format(DATE_ATOM) : null,
         'last_visit_iso' => $visits['last_esp'] ? (new DateTimeImmutable($visits['last_esp']))->format(DATE_ATOM) : null,
+        'last_played'    => ($ps = wc_play_stats($now, 30, 5))['last'],
+        'last_played_iso'=> $ps['last'] ? (new DateTimeImmutable($ps['last']['ts']))->format(DATE_ATOM) : null,
+        'plays_today'    => $ps['today'],
+        'plays_week'     => $ps['week'],
+        'top_tracks'     => $ps['top'],
         'next_event'     => $upc ? ['id' => $upc[0]['event']['id'], 'name' => $upc[0]['event']['icon'] . ' ' . $upc[0]['event']['name'], 'date' => $upc[0]['date'], 'in_days' => $upc[0]['in_days']] : null,
         'upcoming'       => array_map(fn($u) => ['date' => $u['date'], 'to' => $u['to'], 'in_days' => $u['in_days'], 'id' => $u['event']['id'], 'name' => $u['event']['name'], 'icon' => $u['event']['icon']], array_slice($upc, 0, 8)),
     ];

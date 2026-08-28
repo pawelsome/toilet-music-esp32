@@ -25,6 +25,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 $res = wc_build_playlist($data, $now);
 $ov = wc_override_active($data, $now);
 $visits = wc_visits($now);
+$played = wc_play_tail(6);
 $upcoming = wc_upcoming($data['events'], $now, 30);
 $quickPresets = wc_quick_presets($data['events']);
 $gain = wc_gain_effective($now);
@@ -60,6 +61,17 @@ wc_layout_top('Teraz', 'now');
     <div class="small muted" style="margin-top:10px">Ostatni start ESP: <b><?= h($visits['last_esp'] ?? '—') ?></b></div>
   </section>
 </div>
+
+<section class="card" style="margin-top:16px">
+  <h2>Ostatnio grane</h2>
+  <?php if (!$played): ?>
+    <div class="muted">Jeszcze nic nie zalogowano.</div>
+  <?php else: ?>
+    <ul class="upc" style="margin:0;padding-left:18px">
+      <?php foreach ($played as $pl): ?><li><b><?= h($pl['title']) ?></b> <span class="muted small"><?= h(substr($pl['ts'], 11, 5)) ?> · <?= h($pl['playlist']) ?></span></li><?php endforeach; ?>
+    </ul>
+  <?php endif; ?>
+</section>
 
 <section class="card" style="margin-top:16px">
   <h2>Szybkie tryby</h2>

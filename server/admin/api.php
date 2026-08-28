@@ -5,6 +5,7 @@
  *   GET  api.php?action=preview&date=2026-12-24     -> co grałoby danego dnia
  *   GET  api.php?action=events                      -> lista wydarzeń
  *   GET  api.php?action=log&n=20                    -> ostatnie pobrania
+ *   GET  api.php?action=played&n=20[&all=1][&days=30][&top=10] -> ostatnio grane utwory + statystyki
  *   GET/POST api.php?action=override&event=<id|default>&hours=3   -> wymuś playlistę
  *   GET/POST api.php?action=quick_preset&preset=party             -> szybki preset
  *   GET/POST api.php?action=override&clear=1        -> wyłącz wymuszenie
@@ -54,6 +55,11 @@ try {
         case 'events':
             $data = wc_events_load();
             out(['events' => array_map(fn($e) => $e + ['tracks' => count(wc_event_tracks($e)), 'rules_human' => array_map('wc_rule_human', $e['rules'])], $data['events']), 'override' => wc_override_active($data, $now)]);
+
+        case 'played':
+            $n = max(1, min(500, (int)($in['n'] ?? 20)));
+            $espOnly = !isset($in['all']);
+            out(['played' => wc_play_tail($n, $espOnly), 'stats' => wc_play_stats($now, max(1, min(365, (int)($in['days'] ?? 30))), max(1, min(50, (int)($in['top'] ?? 10))))]);
 
         case 'log':
             out(['log' => wc_log_tail(max(1, min(200, (int)($in['n'] ?? 20)))), 'visits' => wc_visits($now)]);
@@ -120,7 +126,7 @@ try {
             out(['ok' => true, 'event' => $id, 'enabled' => $found]);
 
         default:
-            out(['ok' => false, 'error' => 'unknown action', 'actions' => ['status', 'preview', 'events', 'log', 'override', 'quick_preset', 'gain', 'gain_schedule', 'toggle']], 400);
+            out(['ok' => false, 'error' => 'unknown action', 'actions' => ['status', 'preview', 'events', 'log', 'played', 'override', 'quick_preset', 'gain', 'gain_schedule', 'toggle']], 400);
     }
 } catch (Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()], 500);

@@ -6,6 +6,8 @@ RewriteEngine On
 RewriteBase /wc-music/
 RewriteRule ^config/wc-playlist\.txt$ playlist.php [L,QSA]
 RewriteRule ^config/wc-config\.txt$ config.php [L,QSA]
+# MP3 przez play.php: logowanie odtworzeń (ESP pobiera te same adresy co dotąd)
+RewriteRule ^(songs|events/[A-Za-z0-9_-]+)/([^/]+\.mp3)$ play.php?f=$1/$2 [L,QSA,NC]
 
 # pliki konfiguracyjne JSON nie są potrzebne z zewnątrz
 <FilesMatch "\.json$">

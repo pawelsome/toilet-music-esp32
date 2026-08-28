@@ -108,6 +108,10 @@ $ov  = wc_override_active($data, $now);
 $visits = wc_visits($now);
 $upcoming = wc_upcoming($data['events'], $now, 90);
 $log = wc_log_tail(12);
+$played = wc_play_tail(15);
+$playStats = wc_play_stats($now, 30, 10);
+$plIcon = ['default' => '🎵'];
+foreach ($data['events'] as $e) { $plIcon[$e['id']] = $e['icon']; }
 $gain = wc_gain_get();
 $effectiveGain = wc_gain_effective($now);
 $settings = wc_settings();
@@ -223,6 +227,25 @@ wc_layout_top('Panel', 'home');
       <?php foreach ($log as $l): ?><tr><td><?= h($l['ts']) ?></td><td><?= h($l['ip']) ?><br><span class="muted"><?= h(substr($l['ua'], 0, 28)) ?></span></td><td><?= h($l['event_name'] ?: 'domyślna') ?> <span class="muted">(<?= h($l['source']) ?>/<?= h($l['mode']) ?>)</span></td><td><?= (int)$l['tracks'] ?></td></tr><?php endforeach; ?>
       </table></details>
     <?php endif; ?>
+  </div>
+
+  <div class="card">
+    <h2>Ostatnio grane w WC</h2>
+    <div class="row"><div><div class="big"><?= (int)$playStats['today'] ?></div><div class="muted small">utworów dziś</div></div>
+      <div style="margin-left:22px"><div class="big"><?= (int)$playStats['week'] ?></div><div class="muted small">7 dni</div></div></div>
+    <?php if (!$played): ?>
+      <div class="muted small" style="margin-top:8px">Jeszcze nic — log rusza od pierwszego odtworzenia po tej aktualizacji (ESP pobiera MP3 przez <code>play.php</code>).</div>
+    <?php else: ?>
+    <table class="small" style="margin-top:8px"><tr><th>kiedy</th><th>utwór</th><th>playlista</th></tr>
+      <?php foreach ($played as $pl): ?><tr><td class="muted" style="white-space:nowrap"><?= h(substr($pl['ts'], 5, 11)) ?></td><td><?= h($pl['title']) ?></td><td><span class="badge"><?= h(($plIcon[$pl['playlist']] ?? '') . ' ' . $pl['playlist']) ?></span></td></tr><?php endforeach; ?>
+    </table>
+    <?php endif; ?>
+    <?php if ($playStats['top']): ?>
+    <details style="margin-top:8px"><summary class="muted small">Top 10 — ostatnie 30 dni</summary>
+      <ol style="margin:6px 0 0;padding-left:22px;font-size:13px"><?php foreach ($playStats['top'] as $t): ?><li><?= h($t['title']) ?> <span class="muted">×<?= (int)$t['n'] ?> · <?= h($t['playlist']) ?></span></li><?php endforeach; ?></ol>
+    </details>
+    <?php endif; ?>
+    <div class="small muted" style="margin-top:6px">Pełna lista (także podglądy z przeglądarki): <a href="api.php?action=played&n=100&all=1" target="_blank">api.php?action=played</a></div>
   </div>
 
   <div class="card">
