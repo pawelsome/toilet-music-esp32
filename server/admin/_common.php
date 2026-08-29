@@ -3,10 +3,15 @@ declare(strict_types=1);
 require_once dirname(__DIR__) . '/lib/wcmusic.php';
 wc_settings();
 session_start();
+$GLOBALS['wc_flash'] = $_SESSION['flash'] ?? [];
+unset($_SESSION['flash']);
+session_write_close();   // zwolnij blokadę pliku sesji od razu: długi upload/konwersja nie blokuje innych zakładek panelu
 
 function flash(string $type, string $msg): void
 {
+    @session_start();     // sesja jest zamknięta (write_close) - otwórz, dopisz komunikat, zamknij
     $_SESSION['flash'][] = [$type, $msg];
+    session_write_close();
 }
 
 function redirect(string $to): never
@@ -17,8 +22,8 @@ function redirect(string $to): never
 
 function wc_layout_top(string $title, string $active = ''): void
 {
-    $flash = $_SESSION['flash'] ?? [];
-    unset($_SESSION['flash']);
+    $flash = $GLOBALS['wc_flash'] ?? [];
+    $GLOBALS['wc_flash'] = [];
     $now = wc_now();
     ?><!DOCTYPE html>
 <html lang="pl">
