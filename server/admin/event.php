@@ -119,6 +119,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $ok = 0;
             $conv = 0;
             $errs = [];
+            $saved = [];
             $exts = wc_audio_exts();
             foreach ($files['name'] as $i => $orig) {
                 $orig = (string)$orig;
@@ -152,7 +153,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     }
                     $conv++;
                 }
+                $saved[] = basename($target);
                 $ok++;
+            }
+            if (!empty($_POST['ajax'])) {   // upload z paska postępu (JS): odpowiedź JSON zamiast flash+redirect
+                wc_json_out(['ok' => $ok, 'converted' => $conv, 'errors' => $errs, 'files' => $saved]);
             }
             $msg = "Wgrano $ok plików" . ($conv ? " (w tym $conv po konwersji do MP3)" : '') . '.';
             flash($errs ? 'info' : 'ok', $msg . ($errs ? ' Problemy: ' . implode('; ', $errs) : ''));
@@ -232,9 +237,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flash($bad ? 'info' : 'ok', "Zoptymalizowano $n plików do CBR 128k/44.1kHz/stereo (backup w backup/original-mp3)." . ($bad ? ' Nieudane: ' . implode(', ', $bad) : ''));
         }
     } catch (Throwable $e) {
+        if (!empty($_POST['ajax'])) {
+            http_response_code(400);
+            wc_json_out(['ok' => 0, 'converted' => 0, 'errors' => ['Błąd: ' . $e->getMessage()], 'files' => []]);
+        }
         flash('err', 'Błąd: ' . $e->getMessage());
     }
     redirect('event.php?id=' . urlencode($ev['id'] ?? $id));
+}
+
+function wc_json_out(array $d): void
+{
+    header('Content-Type: application/json; charset=utf-8');
+    echo json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
 }
 
 function wc_md_from_input(string $v): string
@@ -332,12 +348,18 @@ wc_layout_top($isNew ? 'Nowe wydarzenie' : $ev['name'], $isNew ? 'new' : '');
     <div class="small muted" style="margin-bottom:6px"><?= $ffOk
         ? 'MP3 albo inne formaty (<code>' . h(implode(', ', array_diff(wc_audio_exts(), ['mp3']))) . '</code>) — serwer sam przekonwertuje je do MP3 128 kb/s, bo ESP32 gra tylko MP3.'
         : 'Tylko .mp3 — na serwerze nie ma ffmpeg (inne formaty zamień narzędziem <code>tools/prepare_playlists.py</code>).' ?></div>
-    <form method="post" enctype="multipart/form-data" class="row">
+    <form method="post" enctype="multipart/form-data" class="row" id="upform">
       <input type="hidden" name="act" value="upload">
       <input type="file" name="mp3[]" accept="<?= $ffOk ? h('.' . implode(',.', wc_audio_exts())) . ',audio/*' : '.mp3,audio/mpeg' ?>" multiple required>
       <label class="row" style="margin:0"><input type="checkbox" name="sanitize" value="1" checked> bezpieczne nazwy (a-z0-9_)</label>
-      <button class="primary">Wgraj</button>
+      <button class="primary" id="upbtn">Wgraj</button>
     </form>
+    <div id="upprog" hidden style="margin-top:10px">
+      <div class="small" id="upsum"></div>
+      <div style="height:8px;background:var(--line2,#333);border-radius:4px;overflow:hidden;margin:6px 0"><div id="upbar" style="height:100%;width:0;background:var(--acc,#4fc3f7);transition:width .25s"></div></div>
+      <div id="uplist" class="small" style="max-height:280px;overflow:auto"></div>
+      <div style="margin-top:8px"><button type="button" class="btn sm" id="upreload" hidden onclick="location.reload()">Odśwież listę utworów</button></div>
+    </div>
 
     <h2 style="margin-top:16px">Dodaj z puli domyślnej (songs/)</h2>
     <form method="post">
@@ -368,6 +390,63 @@ wc_layout_top($isNew ? 'Nowe wydarzenie' : $ev['name'], $isNew ? 'new' : '');
 let ruleIdx = <?= count($ev['rules']) ?>;
 function addRule(type){const t=document.getElementById('tpl-'+type).innerHTML.replaceAll('__I__',String(ruleIdx++));document.getElementById('rules').insertAdjacentHTML('beforeend',t);}
 function rmRule(btn){btn.closest('.rule').remove();}
+(function(){
+  const form = document.getElementById('upform');
+  if (!form || !window.FormData || !window.XMLHttpRequest) return;   // bez JS działa zwykły formularz
+  const input = form.querySelector('input[type=file]'), chk = form.querySelector('input[name=sanitize]');
+  const box = document.getElementById('upprog'), sum = document.getElementById('upsum'), bar = document.getElementById('upbar');
+  const list = document.getElementById('uplist'), btn = document.getElementById('upbtn'), rl = document.getElementById('upreload');
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+  form.addEventListener('submit', async ev => {
+    const files = Array.from(input.files || []);
+    if (!files.length) return;
+    ev.preventDefault();
+    btn.disabled = true; box.hidden = false; list.innerHTML = ''; rl.hidden = true;
+    let ok = 0, conv = 0, errs = 0;
+    const total = files.length;
+    const rows = files.map(f => {
+      const r = document.createElement('div');
+      r.style.cssText = 'display:flex;gap:10px;justify-content:space-between;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.06)';
+      r.innerHTML = '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(f.name) + '</span><span class="muted" style="flex:none">w kolejce</span>';
+      list.appendChild(r);
+      return r.lastChild;
+    });
+    const setSum = i => { sum.textContent = 'Plik ' + Math.min(i + 1, total) + ' z ' + total + ' · gotowe ' + ok + (conv ? ' (konwersja ' + conv + ')' : '') + (errs ? ' · błędy ' + errs : ''); bar.style.width = Math.round(i / total * 100) + '%'; };
+    setSum(0);
+    for (let i = 0; i < total; i++) {
+      const f = files[i], st = rows[i], isMp3 = /\.mp3$/i.test(f.name);
+      st.className = ''; st.textContent = 'wysyłanie 0%';
+      st.scrollIntoView({block: 'nearest'});
+      await new Promise(res => {
+        const fd = new FormData();
+        fd.append('act', 'upload'); fd.append('ajax', '1');
+        if (chk && chk.checked) fd.append('sanitize', '1');
+        fd.append('mp3[]', f, f.name);
+        const x = new XMLHttpRequest();
+        x.open('POST', location.href, true);
+        x.upload.onprogress = e => { if (e.lengthComputable) st.textContent = 'wysyłanie ' + Math.round(e.loaded / e.total * 100) + '%'; };
+        x.upload.onload = () => { st.textContent = isMp3 ? 'zapisywanie…' : 'konwersja do MP3…'; };
+        x.onload = () => {
+          let j = null; try { j = JSON.parse(x.responseText); } catch (e) {}
+          if (j && j.ok > 0 && !(j.errors || []).length) {
+            ok++; if (j.converted) conv++;
+            st.textContent = '✓ ' + ((j.files && j.files[0]) || '') + (j.converted ? ' (→ MP3)' : ''); st.style.color = '#a8e6ba';
+          } else {
+            errs++; st.textContent = '✗ ' + ((j && j.errors && j.errors[0]) || ('HTTP ' + x.status)); st.style.color = '#ffb0aa';
+          }
+          res();
+        };
+        x.onerror = x.ontimeout = () => { errs++; st.textContent = '✗ błąd połączenia'; st.style.color = '#ffb0aa'; res(); };
+        x.send(fd);
+      });
+      setSum(i + 1);
+    }
+    bar.style.width = '100%';
+    sum.textContent = 'Gotowe: ' + ok + ' z ' + total + ' wgrane' + (conv ? ' (' + conv + ' po konwersji do MP3)' : '') + (errs ? ', błędy: ' + errs : '') + '.';
+    btn.disabled = false; input.value = ''; rl.hidden = false;
+    if (!errs) setTimeout(() => location.reload(), 1500);
+  });
+})();
 function filterList(q){q=q.toLowerCase();for(const o of document.getElementById('deflist').options){o.hidden=q&&!o.text.toLowerCase().includes(q);}}
 function syncMode(){document.getElementById('ratiobox').style.display=document.getElementById('mode').value==='mix'?'':'none';}
 document.getElementById('mode').addEventListener('change',syncMode);syncMode();
