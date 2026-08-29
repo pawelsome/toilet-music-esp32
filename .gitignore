@@ -10,4 +10,5 @@ logs/
 config/wc-playlist.txt
 config/settings.json
 config/events.json
+config/queue.json
 _rename_map.json

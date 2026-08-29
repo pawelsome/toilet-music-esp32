@@ -161,6 +161,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             $msg = "Wgrano $ok plików" . ($conv ? " (w tym $conv po konwersji do MP3)" : '') . '.';
             flash($errs ? 'info' : 'ok', $msg . ($errs ? ' Problemy: ' . implode('; ', $errs) : ''));
+        } elseif ($act === 'queue_add') {
+            $f = basename((string)($_POST['file'] ?? ''));
+            $q = wc_queue_add($ev['dir'] . '/' . $f, !empty($_POST['first']));
+            flash('ok', '⏭ ' . wc_track_title($f) . ' — w kolejce jako ' . (!empty($_POST['first']) ? 'pierwszy' : 'nr ' . count($q)) . '.');
+        } elseif ($act === 'queue_remove') {
+            wc_queue_remove((int)($_POST['idx'] ?? -1));
+            flash('ok', 'Usunięto z kolejki.');
+        } elseif ($act === 'queue_clear') {
+            wc_queue_clear();
+            flash('ok', 'Kolejka wyczyszczona.');
         } elseif ($act === 'delete_track') {
             $f = basename((string)($_POST['file'] ?? ''));
             $p = "$abs/$f";
@@ -287,6 +297,19 @@ $ev = $ev ?? wc_event_normalize(['id' => '', 'name' => '', 'enabled' => true, 'p
 $tracks = $isNew ? [] : wc_event_tracks($ev);
 $defaultTracks = wc_list_tracks($settings['default_dir']);
 $absDir = $isNew ? '' : wc_dir_abs($ev['dir']);
+$queue = wc_queue_load();
+$queuedCount = [];                       // rel -> ile razy w kolejce
+foreach ($queue as $qi) {
+    $queuedCount[$qi['rel']] = ($queuedCount[$qi['rel']] ?? 0) + 1;
+}
+$lastPlayed = [];                        // rel -> ostatni czas odtworzenia (ESP)
+$lastPlayedRel = null;
+foreach (wc_play_tail(300) as $pl) {
+    if ($lastPlayedRel === null) {
+        $lastPlayedRel = $pl['file'];
+    }
+    $lastPlayed[$pl['file']] = $lastPlayed[$pl['file']] ?? $pl['ts'];
+}
 wc_layout_top($isNew ? 'Nowe wydarzenie' : $ev['name'], $isNew ? 'new' : '');
 ?>
 <h1 style="margin:0 0 12px"><?= $isNew ? '➕ Nowe wydarzenie' : h($ev['icon'] . ' ' . $ev['name']) ?></h1>
@@ -335,10 +358,28 @@ wc_layout_top($isNew ? 'Nowe wydarzenie' : $ev['name'], $isNew ? 'new' : '');
   <?php else: ?>
     <div class="small muted">Katalog: <code><?= h($ev['dir']) ?>/</code> · SMB: <code>\\192.168.1.100\Web\wc-music\<?= h(str_replace('/', '\\', $ev['dir'])) ?>\</code></div>
     <?php if (!$tracks): ?><div class="flash info" style="margin-top:8px">Katalog pusty — gdy wydarzenie będzie aktywne, ESP zagra pulę domyślną. Wgraj MP3 albo podlinkuj z puli.</div><?php endif; ?>
+    <div class="card" style="margin-top:10px;padding:10px 12px">
+      <h2 style="margin-bottom:6px">⏭ Kolejka — następne utwory <span class="muted" style="text-transform:none;font-weight:400">(dla ESP, niezależnie od playlisty)</span></h2>
+      <?php if (!$queue): ?>
+        <div class="small muted">Pusta — kliknij <b>⏭ następny</b> przy utworze; ESP zagra go przy najbliższej wizycie, potem kolejne w tej kolejności.</div>
+      <?php else: ?>
+        <ol class="small" style="margin:0;padding-left:20px">
+          <?php foreach ($queue as $qi => $qitem): ?>
+            <li><b><?= h($qitem['title']) ?></b> <span class="muted"><?= h(dirname($qitem['rel'])) ?></span>
+              <form method="post" style="display:inline" onsubmit="return confirm('Usunąć z kolejki?')"><input type="hidden" name="act" value="queue_remove"><input type="hidden" name="idx" value="<?= (int)$qi ?>"><button class="sm danger" style="min-height:22px;padding:1px 7px">×</button></form></li>
+          <?php endforeach; ?>
+        </ol>
+        <form method="post" style="margin-top:6px" onsubmit="return confirm('Wyczyścić całą kolejkę?')"><input type="hidden" name="act" value="queue_clear"><button class="sm danger">wyczyść kolejkę</button></form>
+      <?php endif; ?>
+    </div>
     <table class="small" style="margin-top:8px">
-      <?php foreach ($tracks as $f): $p = "$absDir/$f"; $isLink = is_link($p); ?>
-      <tr><td><?= h($f) ?> <?= $isLink ? '<span class="badge">link z puli</span>' : '' ?></td><td class="muted"><?= is_file($p) ? wc_human_size((int)filesize($p)) : '?' ?></td>
-        <td style="text-align:right"><a class="btn sm" target="_blank" href="<?= h(wc_track_url($ev['dir'], $f)) ?>">▶</a>
+      <?php foreach ($tracks as $f): $p = "$absDir/$f"; $isLink = is_link($p); $rel = $ev['dir'] . '/' . $f; $lp = $lastPlayed[$rel] ?? null; $qn = $queuedCount[$rel] ?? 0; ?>
+      <tr<?= $rel === $lastPlayedRel ? ' style="background:rgba(156,229,241,.07)"' : '' ?>><td><?= h($f) ?> <?= $isLink ? '<span class="badge">link z puli</span>' : '' ?>
+          <?php if ($rel === $lastPlayedRel): ?><span class="badge acc" title="ostatni utwór zagrany przez ESP">▶ ostatnio grane <?= h(substr((string)$lp, 5, 11)) ?></span>
+          <?php elseif ($lp): ?><span class="badge" title="ostatnio zagrany przez ESP">grane <?= h(substr($lp, 5, 11)) ?></span><?php endif; ?>
+          <?php if ($qn): ?><span class="badge ok">⏭ w kolejce<?= $qn > 1 ? " ×$qn" : '' ?></span><?php endif; ?></td><td class="muted"><?= is_file($p) ? wc_human_size((int)filesize($p)) : '?' ?></td>
+        <td style="text-align:right;white-space:nowrap"><form method="post" style="display:inline"><input type="hidden" name="act" value="queue_add"><input type="hidden" name="file" value="<?= h($f) ?>"><button class="sm" title="zagraj jako następny (na końcu kolejki)">⏭ następny</button></form>
+        <a class="btn sm" target="_blank" href="<?= h(wc_track_url($ev['dir'], $f)) ?>">▶</a>
         <form method="post" style="display:inline" onsubmit="return confirm('Usunąć <?= h($f) ?>?')"><input type="hidden" name="act" value="delete_track"><input type="hidden" name="file" value="<?= h($f) ?>"><button class="sm danger">usuń</button></form></td></tr>
       <?php endforeach; ?>
     </table>

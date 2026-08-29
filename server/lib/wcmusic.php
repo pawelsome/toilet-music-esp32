@@ -479,6 +479,104 @@ function wc_event_tracks(array $ev): array
     }
 }
 
+/* ------------------------------------------------------------------ queue */
+
+/** Kolejka "następne utwory": config/queue.json. Gdy ESP prosi o (losowy) utwór, play.php podstawia pierwszy z kolejki. */
+function wc_queue_file(): string
+{
+    return wc_root() . '/config/queue.json';
+}
+
+/** @return array<int, array{rel:string,title:string,added:string}> */
+function wc_queue_load(): array
+{
+    $f = wc_queue_file();
+    if (!is_file($f)) {
+        return [];
+    }
+    $d = json_decode((string)file_get_contents($f), true);
+    $items = is_array($d['items'] ?? null) ? $d['items'] : [];
+    $out = [];
+    foreach ($items as $it) {
+        if (is_array($it) && !empty($it['rel'])) {
+            $out[] = ['rel' => (string)$it['rel'], 'title' => (string)($it['title'] ?? wc_track_title(basename((string)$it['rel']))), 'added' => (string)($it['added'] ?? '')];
+        }
+    }
+    return $out;
+}
+
+function wc_queue_save(array $items): void
+{
+    wc_write_json(wc_queue_file(), ['items' => array_values($items), 'updated' => wc_now()->format('Y-m-d H:i:s')]);
+}
+
+/** Ścieżka absolutna utworu z kolejki albo null, gdy rel jest zły / pliku nie ma. */
+function wc_queue_abs(string $rel): ?string
+{
+    $rel = trim(str_replace('\\', '/', $rel), '/');
+    if (!preg_match('~^(songs|events/[A-Za-z0-9][A-Za-z0-9_-]*)/([^/]+\.mp3)$~i', $rel)) {
+        return null;
+    }
+    try {
+        $abs = wc_dir_abs(dirname($rel)) . '/' . basename($rel);
+    } catch (Throwable) {
+        return null;
+    }
+    return (is_file($abs) || is_link($abs)) && is_readable($abs) ? $abs : null;
+}
+
+/** Dodaje utwór na koniec kolejki (albo na początek, $first=true). Zwraca aktualną kolejkę. */
+function wc_queue_add(string $rel, bool $first = false): array
+{
+    $rel = trim(str_replace('\\', '/', $rel), '/');
+    if (wc_queue_abs($rel) === null) {
+        throw new RuntimeException('Nie ma takiego utworu: ' . $rel);
+    }
+    $q = wc_queue_load();
+    if (count($q) >= 50) {
+        throw new RuntimeException('Kolejka jest pełna (50).');
+    }
+    $item = ['rel' => $rel, 'title' => wc_track_title(basename($rel)), 'added' => wc_now()->format('Y-m-d H:i:s')];
+    $first ? array_unshift($q, $item) : $q[] = $item;
+    wc_queue_save($q);
+    return $q;
+}
+
+function wc_queue_remove(int $idx): array
+{
+    $q = wc_queue_load();
+    if (isset($q[$idx])) {
+        array_splice($q, $idx, 1);
+        wc_queue_save($q);
+    }
+    return $q;
+}
+
+function wc_queue_clear(): void
+{
+    wc_queue_save([]);
+}
+
+/** Zdejmuje pierwszy istniejący utwór z kolejki (dla play.php). null = kolejka pusta. */
+function wc_queue_pop(): ?array
+{
+    $q = wc_queue_load();
+    if (!$q) {
+        return null;
+    }
+    $hit = null;
+    while ($q) {
+        $it = array_shift($q);
+        $abs = wc_queue_abs($it['rel']);
+        if ($abs !== null) {
+            $hit = $it + ['abs' => $abs];
+            break;
+        }
+    }
+    wc_queue_save($q);
+    return $hit;
+}
+
 /* ------------------------------------------------------------ playlist build */
 
 /**
@@ -858,7 +956,7 @@ function wc_track_playlist(string $rel): string
     return 'default';
 }
 
-function wc_log_play(string $rel, string $ip, string $ua): void
+function wc_log_play(string $rel, string $ip, string $ua, bool $queued = false): void
 {
     $f = wc_play_log_file();
     $new = !is_file($f);
@@ -872,7 +970,7 @@ function wc_log_play(string $rel, string $ip, string $ua): void
     $file = basename($rel);
     fputcsv($fh, [
         wc_now()->format('Y-m-d H:i:s'), $ip, stripos($ua, 'esp') !== false ? 1 : 0,
-        wc_track_playlist($rel), $rel, wc_track_title($file), substr($ua, 0, 60),
+        wc_track_playlist($rel), $rel, wc_track_title($file), substr($ua, 0, 60), $queued ? 1 : 0,
     ]);
     fclose($fh);
 }
@@ -895,7 +993,7 @@ function wc_play_tail(int $n = 20, bool $espOnly = true): array
         if ($espOnly && (int)$r[2] !== 1) {
             continue;
         }
-        $out[] = ['ts' => $r[0], 'ip' => $r[1], 'esp' => (int)$r[2], 'playlist' => $r[3], 'file' => $r[4], 'title' => $r[5], 'ua' => $r[6]];
+        $out[] = ['ts' => $r[0], 'ip' => $r[1], 'esp' => (int)$r[2], 'playlist' => $r[3], 'file' => $r[4], 'title' => $r[5], 'ua' => $r[6], 'queued' => (int)($r[7] ?? 0)];
     }
     return $out;
 }
@@ -997,6 +1095,7 @@ function wc_status(): array
         'last_visit'     => $visits['last_esp'],
         'last_fetch_iso' => $visits['last'] ? (new DateTimeImmutable($visits['last']))->format(DATE_ATOM) : null,
         'last_visit_iso' => $visits['last_esp'] ? (new DateTimeImmutable($visits['last_esp']))->format(DATE_ATOM) : null,
+        'queue'          => array_map(fn($q) => ['rel' => $q['rel'], 'title' => $q['title']], wc_queue_load()),
         'last_played'    => ($ps = wc_play_stats($now, 30, 5))['last'],
         'last_played_iso'=> $ps['last'] ? (new DateTimeImmutable($ps['last']['ts']))->format(DATE_ATOM) : null,
         'plays_today'    => $ps['today'],

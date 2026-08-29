@@ -12,6 +12,8 @@
  *   GET/POST api.php?action=gain&value=0.3          -> głośność ESP
  *   GET/POST api.php?action=gain_schedule&enabled=1 -> harmonogram gain (JSON body: schedule)
  *   GET/POST api.php?action=toggle&event=<id>&enabled=0|1
+ *   GET      api.php?action=queue                        -> kolejka "następne utwory"
+ *   GET/POST api.php?action=queue&add=events/spa/x.mp3[&first=1] | &remove=<idx> | &clear=1
  */
 declare(strict_types=1);
 require dirname(__DIR__) . '/lib/wcmusic.php';
@@ -107,6 +109,17 @@ try {
                 'schedule' => wc_gain_schedule_get(),
             ]);
 
+        case 'queue':
+            if (!empty($in['clear'])) {
+                wc_queue_clear();
+            } elseif (isset($in['remove'])) {
+                wc_queue_remove((int)$in['remove']);
+            } elseif (!empty($in['add'])) {
+                wc_queue_add((string)$in['add'], !empty($in['first']));
+            }
+            $q = wc_queue_load();
+            out(['ok' => true, 'count' => count($q), 'next' => $q[0]['title'] ?? null, 'queue' => $q]);
+
         case 'toggle':
             $data = wc_events_load();
             $id = (string)($in['event'] ?? '');
@@ -126,7 +139,7 @@ try {
             out(['ok' => true, 'event' => $id, 'enabled' => $found]);
 
         default:
-            out(['ok' => false, 'error' => 'unknown action', 'actions' => ['status', 'preview', 'events', 'log', 'played', 'override', 'quick_preset', 'gain', 'gain_schedule', 'toggle']], 400);
+            out(['ok' => false, 'error' => 'unknown action', 'actions' => ['status', 'preview', 'events', 'log', 'played', 'override', 'quick_preset', 'gain', 'gain_schedule', 'toggle', 'queue']], 400);
     }
 } catch (Throwable $e) {
     out(['ok' => false, 'error' => $e->getMessage()], 500);

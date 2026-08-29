@@ -21,15 +21,26 @@ if ($root === false || $abs === false || !is_file($abs) || strpos($abs, $root . 
     exit('not found');
 }
 
-$size   = filesize($abs);
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $range  = (string)($_SERVER['HTTP_RANGE'] ?? '');
 $ua     = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
 $ip     = (string)($_SERVER['REMOTE_ADDR'] ?? '');
 
 // odtworzenie = GET całego pliku (ESP) albo zakres od 0 (przeglądarka zaczyna od początku)
-if ($method === 'GET' && ($range === '' || preg_match('~^bytes=0-~', $range))) {
-    wc_log_play($rel, $ip, $ua);
+$isPlay = $method === 'GET' && ($range === '' || preg_match('~^bytes=0-~', $range));
+$queued = false;
+// Kolejka "następne": ESP prosi o losowy utwór, ale dostaje pierwszy z kolejki (podgląd z przeglądarki nie zjada kolejki).
+if ($isPlay && stripos($ua, 'esp') !== false) {
+    $q = wc_queue_pop();
+    if ($q !== null) {
+        $rel = $q['rel'];
+        $abs = $q['abs'];
+        $queued = true;
+    }
+}
+$size = filesize($abs);
+if ($isPlay) {
+    wc_log_play($rel, $ip, $ua, $queued);
 }
 
 $start = 0;
@@ -59,6 +70,7 @@ header('Content-Disposition: inline; filename="' . basename($abs) . '"');
 header('Cache-Control: public, max-age=3600');
 header('Last-Modified: ' . gmdate('D, d M Y H:i:s', (int)filemtime($abs)) . ' GMT');
 header('X-WC-Track: ' . rawurlencode(basename($abs)));
+header('X-WC-Queued: ' . ($queued ? '1' : '0'));
 
 if ($method === 'HEAD') {
     exit;
