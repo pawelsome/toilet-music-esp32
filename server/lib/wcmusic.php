@@ -176,13 +176,33 @@ function wc_rule_normalize(mixed $r): ?array
     }
 }
 
+/** Mapa transliteracji (polskie + częste europejskie znaki) — niezależna od locale i iconv. */
+const WC_TRANSLIT = [
+    'ą' => 'a', 'ć' => 'c', 'ę' => 'e', 'ł' => 'l', 'ń' => 'n', 'ó' => 'o', 'ś' => 's', 'ź' => 'z', 'ż' => 'z',
+    'à' => 'a', 'á' => 'a', 'â' => 'a', 'ã' => 'a', 'ä' => 'a', 'å' => 'a', 'æ' => 'ae', 'ç' => 'c', 'č' => 'c',
+    'è' => 'e', 'é' => 'e', 'ê' => 'e', 'ë' => 'e', 'ě' => 'e', 'ì' => 'i', 'í' => 'i', 'î' => 'i', 'ï' => 'i',
+    'ñ' => 'n', 'ň' => 'n', 'ò' => 'o', 'ô' => 'o', 'õ' => 'o', 'ö' => 'o', 'ø' => 'o', 'œ' => 'oe', 'ř' => 'r',
+    'š' => 's', 'ß' => 'ss', 'ť' => 't', 'ù' => 'u', 'ú' => 'u', 'û' => 'u', 'ü' => 'u', 'ů' => 'u', 'ý' => 'y', 'ÿ' => 'y', 'ž' => 'z',
+    'đ' => 'd', 'ď' => 'd', 'ğ' => 'g', 'ı' => 'i', 'ş' => 's', 'ő' => 'o', 'ű' => 'u', 'ė' => 'e', 'ū' => 'u', 'ā' => 'a',
+    '–' => '-', '—' => '-', '’' => '', '‘' => '', '“' => '', '”' => '', '&' => ' and ',
+];
+
 function wc_slug(string $s): string
 {
-    $s = mb_strtolower(trim($s), 'UTF-8');
-    $s = strtr($s, ['ł' => 'l', 'Ł' => 'l', 'ą' => 'a', 'ć' => 'c', 'ę' => 'e', 'ń' => 'n', 'ó' => 'o', 'ś' => 's', 'ź' => 'z', 'ż' => 'z']);
-    $t = @iconv('UTF-8', 'ASCII//TRANSLIT//IGNORE', $s);
-    if ($t !== false) {
-        $s = $t;
+    $s = trim($s);
+    if (class_exists('Normalizer')) {            // "o" + akcent łączący -> "ó" (nazwy z macOS/NFD)
+        $s = Normalizer::normalize($s, Normalizer::FORM_C) ?: $s;
+    }
+    $s = mb_strtolower($s, 'UTF-8');
+    $s = strtr($s, WC_TRANSLIT);
+    if (preg_match('/[^\x00-\x7f]/', $s)) {      // co zostało, spróbuj iconv-em (w locale UTF-8; wynik z "?" odrzucamy)
+        $loc = setlocale(LC_CTYPE, 0);
+        setlocale(LC_CTYPE, 'C.UTF-8', 'en_US.UTF-8', 'pl_PL.UTF-8');
+        $t = @iconv('UTF-8', 'ASCII//TRANSLIT', $s);
+        setlocale(LC_CTYPE, $loc ?: 'C');
+        if ($t !== false && strpos($t, '?') === false) {
+            $s = $t;
+        }
     }
     $s = preg_replace('/[^a-z0-9]+/', '-', $s) ?? '';
     $s = trim($s, '-');
@@ -200,6 +220,75 @@ function wc_sanitize_filename(string $name): string
         $safe = 'track';
     }
     return $safe . '.' . ($ext === 'mp3' ? 'mp3' : $ext);
+}
+
+/* ------------------------------------------------------------ audio -> mp3 */
+
+/** Rozszerzenia przyjmowane przy uploadzie (wszystko poza mp3 jest konwertowane ffmpeg-iem). */
+const WC_AUDIO_EXTS = ['mp3', 'm4a', 'aac', 'opus', 'ogg', 'oga', 'flac', 'wav', 'wma', 'mp4', 'm4b', 'webm', 'mka', 'aif', 'aiff', 'ape', 'mpc'];
+
+function wc_audio_exts(): array
+{
+    $s = wc_settings();
+    return (isset($s['audio_exts']) && is_array($s['audio_exts']) && $s['audio_exts']) ? array_map('strval', $s['audio_exts']) : WC_AUDIO_EXTS;
+}
+
+/** Ścieżka do nowoczesnego ffmpeg (z libmp3lame). Kolejność: settings.json "ffmpeg", NAS wc-music-bin, <root>/bin, PATH. */
+function wc_ffmpeg_bin(): ?string
+{
+    static $cached = false;
+    if ($cached !== false) {
+        return $cached;
+    }
+    $s = wc_settings();
+    $cands = [];
+    if (!empty($s['ffmpeg'])) {
+        $cands[] = (string)$s['ffmpeg'];
+    }
+    $cands[] = '/share/CACHEDEV1_DATA/wc-music-bin/ffmpeg';
+    $cands[] = wc_root() . '/bin/ffmpeg';
+    foreach ($cands as $c) {
+        if (is_file($c) && is_executable($c)) {
+            return $cached = $c;
+        }
+    }
+    // ffmpeg z PATH tylko jeśli umie kodować MP3 (stary ffmpeg 0.8 na QNAP nie umie)
+    $w = trim((string)@shell_exec('command -v ffmpeg 2>/dev/null'));
+    if ($w !== '' && strpos((string)@shell_exec(escapeshellarg($w) . ' -hide_banner -encoders 2>/dev/null'), 'libmp3lame') !== false) {
+        return $cached = $w;
+    }
+    return $cached = null;
+}
+
+/**
+ * Konwersja dowolnego pliku audio do MP3 128 kb/s CBR, 44,1 kHz, stereo (te same parametry co tools/prepare_playlists.py),
+ * z przeniesieniem tagów. Zwraca null gdy OK, w przeciwnym razie komunikat błędu.
+ */
+function wc_convert_to_mp3(string $src, string $dst, string $srcExt = ''): ?string
+{
+    $ff = wc_ffmpeg_bin();
+    if ($ff === null) {
+        return 'brak ffmpeg na serwerze (dozwolone tylko .mp3)';
+    }
+    $tmp = $dst . '.part.mp3';
+    // Ogg (opus/ogg/oga) trzyma tagi na strumieniu, reszta kontenerów globalnie
+    $meta = in_array(strtolower($srcExt), ['opus', 'ogg', 'oga'], true) ? '-map_metadata 0:s:0' : '-map_metadata 0';
+    $cmd = escapeshellarg($ff) . ' -y -hide_banner -nostdin -loglevel error -i ' . escapeshellarg($src)
+         . ' -vn ' . $meta . ' -id3v2_version 3 -codec:a libmp3lame -b:a 128k -ar 44100 -ac 2 '
+         . escapeshellarg($tmp) . ' 2>&1';
+    $out = [];
+    $rc = 1;
+    @exec($cmd, $out, $rc);
+    if ($rc !== 0 || !is_file($tmp) || filesize($tmp) < 1024) {
+        @unlink($tmp);
+        return 'ffmpeg (kod ' . $rc . '): ' . trim(implode(' ', array_slice($out, -3)));
+    }
+    if (!@rename($tmp, $dst)) {
+        @unlink($tmp);
+        return 'nie mogę zapisać wyniku konwersji';
+    }
+    @chmod($dst, 0666);
+    return null;
 }
 
 /* ---------------------------------------------------------------- calendar */

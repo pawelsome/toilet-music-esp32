@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 SRC_ROOT = r"E:\Muzyka\muzyka"
 OUT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "out")
 FFMPEG = r"C:\Users\pawel\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe"
-AUDIO_EXT = {".mp3", ".wav", ".wma", ".m4a", ".aif", ".aiff", ".flac", ".ogg", ".mp4"}
+AUDIO_EXT = {".mp3", ".wav", ".wma", ".m4a", ".aac", ".aif", ".aiff", ".flac", ".ogg", ".oga", ".opus", ".mp4", ".webm", ".mka"}
 WORKERS = 6
 
 PLAYLISTS = {  # id -> folder zrodlowy

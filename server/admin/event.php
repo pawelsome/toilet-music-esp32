@@ -117,26 +117,45 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Brak plików.');
             }
             $ok = 0;
+            $conv = 0;
             $errs = [];
+            $exts = wc_audio_exts();
             foreach ($files['name'] as $i => $orig) {
+                $orig = (string)$orig;
                 if ($files['error'][$i] !== UPLOAD_ERR_OK) {
                     $errs[] = "$orig: błąd uploadu (" . $files['error'][$i] . ')';
                     continue;
                 }
-                if (!preg_match('/\.mp3$/i', (string)$orig)) {
-                    $errs[] = "$orig: tylko .mp3";
+                $ext = strtolower(pathinfo($orig, PATHINFO_EXTENSION));
+                if (!in_array($ext, $exts, true)) {
+                    $errs[] = "$orig: nieobsługiwany format (" . implode(', ', $exts) . ')';
                     continue;
                 }
-                $safe = !empty($_POST['sanitize']) ? wc_sanitize_filename((string)$orig) : basename((string)$orig);
+                if ($ext !== 'mp3' && wc_ffmpeg_bin() === null) {
+                    $errs[] = "$orig: brak ffmpeg na serwerze, wgraj .mp3";
+                    continue;
+                }
+                $asMp3 = pathinfo($orig, PATHINFO_FILENAME) . '.mp3';   // ESP32 gra tylko MP3
+                $safe = !empty($_POST['sanitize']) ? wc_sanitize_filename($asMp3) : basename($asMp3);
                 $target = wc_unique_path($abs, $safe);
-                if (!move_uploaded_file($files['tmp_name'][$i], $target)) {
-                    $errs[] = "$orig: nie mogę zapisać";
-                    continue;
+                if ($ext === 'mp3') {
+                    if (!move_uploaded_file($files['tmp_name'][$i], $target)) {
+                        $errs[] = "$orig: nie mogę zapisać";
+                        continue;
+                    }
+                    @chmod($target, 0666);
+                } else {
+                    $err = wc_convert_to_mp3($files['tmp_name'][$i], $target, $ext);
+                    if ($err !== null) {
+                        $errs[] = "$orig: konwersja nieudana – $err";
+                        continue;
+                    }
+                    $conv++;
                 }
-                @chmod($target, 0666);
                 $ok++;
             }
-            flash($errs ? 'info' : 'ok', "Wgrano $ok plików." . ($errs ? ' Problemy: ' . implode('; ', $errs) : ''));
+            $msg = "Wgrano $ok plików" . ($conv ? " (w tym $conv po konwersji do MP3)" : '') . '.';
+            flash($errs ? 'info' : 'ok', $msg . ($errs ? ' Problemy: ' . implode('; ', $errs) : ''));
         } elseif ($act === 'delete_track') {
             $f = basename((string)($_POST['file'] ?? ''));
             $p = "$abs/$f";
@@ -308,10 +327,14 @@ wc_layout_top($isNew ? 'Nowe wydarzenie' : $ev['name'], $isNew ? 'new' : '');
       <?php endforeach; ?>
     </table>
 
-    <h2 style="margin-top:16px">Wgraj MP3</h2>
+    <h2 style="margin-top:16px">Wgraj utwory</h2>
+    <?php $ffOk = wc_ffmpeg_bin() !== null; ?>
+    <div class="small muted" style="margin-bottom:6px"><?= $ffOk
+        ? 'MP3 albo inne formaty (<code>' . h(implode(', ', array_diff(wc_audio_exts(), ['mp3']))) . '</code>) — serwer sam przekonwertuje je do MP3 128 kb/s, bo ESP32 gra tylko MP3.'
+        : 'Tylko .mp3 — na serwerze nie ma ffmpeg (inne formaty zamień narzędziem <code>tools/prepare_playlists.py</code>).' ?></div>
     <form method="post" enctype="multipart/form-data" class="row">
       <input type="hidden" name="act" value="upload">
-      <input type="file" name="mp3[]" accept=".mp3,audio/mpeg" multiple required>
+      <input type="file" name="mp3[]" accept="<?= $ffOk ? h('.' . implode(',.', wc_audio_exts())) . ',audio/*' : '.mp3,audio/mpeg' ?>" multiple required>
       <label class="row" style="margin:0"><input type="checkbox" name="sanitize" value="1" checked> bezpieczne nazwy (a-z0-9_)</label>
       <button class="primary">Wgraj</button>
     </form>

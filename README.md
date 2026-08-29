@@ -206,3 +206,11 @@ The firmware has a `MAX_TRACKS` limit of 160. The server setting
   reverse proxy such as Caddy, Nginx Proxy Manager or your NAS reverse proxy.
 - The ESP32 must be powered through a safe isolated power supply. Treat the
   light circuit as mains-voltage work.
+
+## Other audio formats (opus, m4a, flac, ...)
+
+The ESP32 firmware decodes **MP3 only**. The admin panel accepts other formats (`m4a, aac, opus, ogg, oga, flac, wav, wma, mp4, webm, ...`)
+and converts them on the server to MP3 128 kb/s CBR / 44.1 kHz / stereo (tags are kept) using **ffmpeg**.
+QNAP ships a 2011 ffmpeg without an MP3 encoder, so put a modern static build (e.g. johnvansickle.com/ffmpeg) at
+`/share/CACHEDEV1_DATA/wc-music-bin/ffmpeg` or point `"ffmpeg"` in `config/settings.json` to it. Without ffmpeg the panel falls back
+to `.mp3` only; on a PC you can batch-convert with `tools/prepare_playlists.py` (same encoder settings).
